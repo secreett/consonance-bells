@@ -10,27 +10,28 @@
   // parts: beats that must hang together (times any whole number). fx: what a found interval does while it sounds.
   // With bass, a bass must be strung on the same whole number.
   const INTERVALS = [
-    { id: 'octave', parts: [1, 2], fx: { grand: 1.3 } },
-    { id: 'twelfth', parts: [1, 3], fx: { solo: 1.5 } },
-    { id: 'fifth', parts: [2, 3], fx: { cycle: 0.95 } },
+    { id: 'octave', parts: [1, 2], fx: { grand: 1.5 } },
+    { id: 'twelfth', parts: [1, 3], fx: { solo: 2 } },
+    { id: 'fifth', parts: [2, 3], fx: { cycle: 0.93 } },
     { id: 'fourth', parts: [3, 4], fx: { window: 1.3 } },
-    { id: 'sixth', parts: [3, 5], fx: { heavy: 1.3 } },
-    { id: 'third', parts: [4, 5], fx: { run: 1.5 } },
-    { id: 'minorThird', parts: [5, 6], fx: { trio: 1.3 } },
+    { id: 'sixth', parts: [3, 5], fx: { heavy: 1.5 } },
+    { id: 'third', parts: [4, 5], fx: { run: 2 } },
+    { id: 'minorThird', parts: [5, 6], fx: { trio: 1.5 } },
     { id: 'seventh', parts: [4, 7], fx: { hit: 1.5 } },
     { id: 'tone', parts: [8, 9], fx: { swing: 1 } },
-    { id: 'semitone', parts: [15, 16], fx: { pair: 1.5 } },
-    { id: 'major', parts: [4, 5, 6], fx: { harmony: 0.1 } },
+    { id: 'semitone', parts: [15, 16], fx: { pair: 2 } },
+    { id: 'major', parts: [4, 5, 6], fx: { harmony: 0.2 } },
     { id: 'sus', parts: [6, 8, 9], fx: { hold: 1 } },
-    { id: 'minor', parts: [10, 12, 15], fx: { run: 2.5 } },
-    { id: 'dom7', parts: [4, 5, 6, 7], fx: { cycle: 0.92 } },
-    { id: 'maj7', parts: [8, 10, 12, 15], fx: { all: 1.3 } },
-    { id: 'series', parts: [1, 2, 3, 4, 5, 6], fx: { grand: 2 } },
+    { id: 'minor', parts: [10, 12, 15], fx: { run: 4 } },
+    { id: 'dom7', parts: [4, 5, 6, 7], fx: { cycle: 0.85 } },
+    { id: 'maj7', parts: [8, 10, 12, 15], fx: { all: 2 } },
+    { id: 'series', parts: [1, 2, 3, 4, 5, 6], fx: { grand: 2.5 } },
     { id: 'ninth', parts: [4, 5, 6, 7, 9], fx: { hit: 2.5 } },
-    { id: 'primes', parts: [2, 3, 5, 7, 11, 13], fx: { solo: 4 } },
-    { id: 'scale', parts: [8, 9, 10, 11, 12, 13, 14], fx: { harmony: 0.2 } },
-    { id: 'ground', parts: [2, 3], bass: true, fx: { all: 1.5 } },
+    { id: 'primes', parts: [2, 3, 5, 7, 11, 13], fx: { solo: 10 } },
+    { id: 'scale', parts: [8, 9, 10, 11, 12, 13, 14], fx: { harmony: 0.5 } },
+    { id: 'ground', parts: [2, 3], bass: true, fx: { all: 2.5 } },
   ];
+  const CHOICES = 5;             // how many found intervals can be in use at once
   const INTERVAL_MULT = 1.05;
   const NO_BOOST = { grand: 1, solo: 1, pair: 1, trio: 1, heavy: 1, all: 1, cycle: 1, window: 1, hit: 1, run: 1, harmony: 0, swing: 0, hold: 0 };
   const ADDED = { harmony: 1, swing: 1, hold: 1 };   // these add up, the rest multiply
@@ -88,7 +89,7 @@
       v: 1, tone: 0, run: 0, ever: 0, bells: [{ k: 3, lvl: 1 }],
       shop: { reach: 0, harmony: 0, tempo: 0 },
       swing: 0, phase: 0, bronze: 0, bronzeEver: 0, alloy: 0, melts: 0,
-      perks: {}, found: {}, songs: {}, won: false, wonAt: 0, bestMelt: 0, presets: Array(PRESETS).fill(null),
+      perks: {}, found: {}, chosen: [], songs: {}, won: false, wonAt: 0, bestMelt: 0, presets: Array(PRESETS).fill(null),
       lap: 0, hum: 0, humEver: 0, drops: 0, basses: [], played: 0, time: 0,
       auto: { apprentice: true, foreman: true, smelter: false },
     };
@@ -122,11 +123,18 @@
       if (it.parts.every(p => has(p * g)) && (!it.bass || s.basses.some(b => b.n === g))) return true;
     return false;
   }
-  const active = s => INTERVALS.filter(i => s.found[i.id] && sounding(s, i));
-  // Everything the sounding intervals do, in one object. Asked for many times a frame, so the last answer is kept.
+  // An interval works when it is found, picked by the player and sounding.
+  const active = s => INTERVALS.filter(i => s.found[i.id] && s.chosen.includes(i.id) && sounding(s, i));
+  function choose(s, id) {
+    if (s.chosen.includes(id)) s.chosen = s.chosen.filter(x => x !== id);
+    else if (s.found[id] && s.chosen.length < CHOICES) s.chosen = s.chosen.concat(id);
+    else return false;
+    return true;
+  }
+  // Everything the working intervals do, in one object. Asked for many times a frame, so the last answer is kept.
   let boostKey = '', boostNow = NO_BOOST;
   function boost(s) {
-    const key = s.bells.map(b => b.k).join() + '|' + s.basses.map(b => b.n).join() + '|' + Object.keys(s.found).join();
+    const key = s.bells.map(b => b.k).join() + '|' + s.basses.map(b => b.n).join() + '|' + s.chosen.join() + '|' + Object.keys(s.found).join();
     if (key === boostKey) return boostNow;
     const all = { ...NO_BOOST };
     for (const i of active(s)) for (const f in i.fx) all[f] = ADDED[f] ? all[f] + i.fx[f] : all[f] * i.fx[f];
@@ -135,7 +143,7 @@
   }
   function discover(s) {
     const got = INTERVALS.filter(i => !s.found[i.id] && sounding(s, i));
-    got.forEach(i => { s.found[i.id] = 1; });
+    got.forEach(i => { s.found[i.id] = 1; if (s.chosen.length < CHOICES) choose(s, i.id); });
     return got.map(i => i.id);
   }
 
@@ -310,8 +318,8 @@
     if (!g) return 0;
     const old = { ...s }, base = fresh();
     s.drops++; s.hum += g; s.humEver += g;
-    for (const f of ['tone', 'run', 'lap', 'bells', 'shop', 'swing', 'phase', 'bronze', 'bronzeEver', 'alloy', 'perks', 'found', 'bestMelt']) s[f] = base[f];
-    if (dropped(s, 'memory')) { s.found = old.found; s.bestMelt = old.bestMelt; }
+    for (const f of ['tone', 'run', 'lap', 'bells', 'shop', 'swing', 'phase', 'bronze', 'bronzeEver', 'alloy', 'perks', 'found', 'chosen', 'bestMelt']) s[f] = base[f];
+    if (dropped(s, 'memory')) { s.found = old.found; s.chosen = old.chosen; s.bestMelt = old.bestMelt; }
     if (dropped(s, 'tools')) s.perks = old.perks;
     if (reached(s, 'purse')) s.tone = 100;
     if (s.perks.start) headStart(s);
@@ -417,6 +425,10 @@
       if (used(s, k) >= room(s)) k = freeBeat(s);
       if (k) s.bells.push({ k, lvl: int(b && b.lvl, 1, 1e4, 1) });
     }
+    // Saves from before the choice start with intervals that sound right now.
+    const found = INTERVALS.filter(i => s.found[i.id]);
+    s.chosen = (Array.isArray(raw.chosen) ? found.filter(i => raw.chosen.includes(i.id))
+      : found.filter(i => sounding(s, i)).concat(found.filter(i => !sounding(s, i)))).slice(0, CHOICES).map(i => i.id);
     return s;
   }
 
@@ -426,7 +438,7 @@
     bassLevelCost, buyBassLevel, tuneBass, bassPreview, SHOP, PERKS, fresh, clean, reach, cycle, harmony,
     swingCap, swingMult, foundCount, globalMult, bellValue, events, perCycle, perSecond, earn,
     levelQuote, buyLevel, bellCost, canHang, buyBell, shopCost, shopMaxed, buyShop, tune, tunePreview,
-    sounding, active, boost, discover, SONGS, SONG_MULT, songCount, songProgress, learnSongs, songOpen, meltGain, nextBronzeAt, melt, buyPerk, alloyCost, buyAlloy, buyGreatBell,
+    sounding, active, choose, CHOICES, boost, discover, SONGS, SONG_MULT, songCount, songProgress, learnSongs, songOpen, meltGain, nextBronzeAt, melt, buyPerk, alloyCost, buyAlloy, buyGreatBell,
     automate, offline, offlineCap,
   };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;

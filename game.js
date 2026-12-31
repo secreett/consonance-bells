@@ -164,10 +164,13 @@ const goals = (list, have, name, need) => `<ol>${list.map(m => `<li class="${hav
 const counters = o => `<dl>${Object.keys(o).map(k => `<div><dt>${o[k]}</dt><dd id="${k}"></dd></div>`).join('')}</dl>`;
 
 function intervalsView() {
-  const on = new Set(C.active(S).map(i => i.id)), n = C.foundCount(S);
-  return `<p>${T.intervalsTop(n, C.INTERVALS.length, Math.pow(C.INTERVAL_MULT, n).toFixed(2))}</p>` + C.INTERVALS.map(i => S.found[i.id]
-    ? `<div class="row done ${on.has(i.id) ? 'live' : ''}"><div><h3>${T.intervals[i.id]}</h3><p>${T.effects[i.id]}</p></div><div class="ratio">${i.parts.join(':')}<small>${on.has(i.id) ? T.soundingNow : T.silent}</small></div></div>`
-    : `<div class="row"><div><h3>${T.unknown}</h3><p>${T.riddles[i.id]}</p>${C.sounding(S, i) ? `<p><b>${T.ringing}</b></p>` : ''}</div><span class="ratio">?</span></div>`).join('');
+  const n = C.foundCount(S);
+  return `<p>${T.intervalsTop(n, C.INTERVALS.length, Math.pow(C.INTERVAL_MULT, n).toFixed(2))}</p>${n ? `<p class="sounds">${T.slots(S.chosen.length, C.CHOICES)}</p>` : ''}` + C.INTERVALS.map(i => {
+    const on = S.chosen.includes(i.id), now = C.sounding(S, i);
+    return S.found[i.id]
+      ? `<div class="row done ${on && now ? 'live' : ''}"><div><h3>${T.intervals[i.id]} <span class="ratio">${i.parts.join(':')}</span></h3><p>${T.effects[i.id]}</p><p class="state">${on ? (now ? T.works : T.waits) : now ? T.idle : T.rests}</p></div><button class="plain" data-act="use" data-id="${i.id}" id="use-${i.id}" aria-label="${T.use}: ${T.intervals[i.id]}" aria-pressed="${on}">${on ? T.inUse : T.use}</button></div>`
+      : `<div class="row"><div><h3>${T.unknown}</h3><p>${T.riddles[i.id]}</p>${now ? `<p><b>${T.ringing}</b></p>` : ''}</div><span class="ratio">?</span></div>`;
+  }).join('');
 }
 function songsView() {
   const n = C.songCount(S), open = C.SONGS.filter(x => C.songOpen(S, x)), rest = C.SONGS.length - open.length;
@@ -287,6 +290,7 @@ const arm = id => { if (armed === id) { armed = ''; return true; } armed = id; c
 
 function adopt(s) { S = s; hits.clear(); swingNow.length = 0; rebuild(); paint(); save(); }
 const acts = {
+  use(id) { if (!C.choose(S, id)) toast(T.slotsFull(C.CHOICES)); },
   page(id) { page = id; $('panel').scrollTop = 0; }, ring(id) { ring(+id); }, listen,
   tab(id) { tab = id; seen[id] = 1; $('panel').scrollTop = 0; },
   amount(id) { pref.amount = id === 'max' ? 'max' : +id; savePref(); },

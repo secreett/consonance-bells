@@ -4,7 +4,30 @@ const skill = +(process.argv[2] ?? 0.5);
 const drops = +(process.argv[3] ?? 0);
 const s = C.fresh();
 const log = m => console.log(`${(s.played / 60).toFixed(1).padStart(7)} min  ${m}`);
+function pick() { // put the most useful effects in use, bronze counted a little
+  s.chosen = [];
+  while (s.chosen.length < C.CHOICES) {
+    let best = '', top = 0;
+    for (const i of C.INTERVALS) if (s.found[i.id] && !s.chosen.includes(i.id) && C.sounding(s, i)) { const old = s.chosen; s.chosen = old.concat(i.id); const x = income(); if (x > top) { top = x; best = i.id; } s.chosen = old; }
+    if (!best) break; s.chosen = s.chosen.concat(best);
+  }
+}
+const income = () => C.perCycle(s) / C.cycle(s) * C.boost(s).run ** 0.3;
+function settle() { pick(); climb(); pick(); climb(); }
+let seeded = -999;
 function retune() {
+  settle();
+  if (s.played - seeded < 600) return; // now and then, try building the belfry around each big chord
+  seeded = s.played;
+  let top = income(), best = [s.bells.map(b => b.k), s.chosen];
+  for (const it of C.INTERVALS) {
+    if (!s.found[it.id] || it.bass || it.parts.length < 3 || it.parts.length > s.bells.length || it.parts.at(-1) > C.reach(s)) continue;
+    it.parts.forEach((k, i) => C.tune(s, i, k)); settle();
+    if (income() > top) { top = income(); best = [s.bells.map(b => b.k), s.chosen]; }
+  }
+  s.bells.forEach((b, i) => { b.k = best[0][i]; }); s.chosen = best[1];
+}
+function climb() {
   let better = true;
   while (better) {
     better = false; let bi, bk, bg = 1e-9;
