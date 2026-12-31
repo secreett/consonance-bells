@@ -76,6 +76,15 @@ input[type=range]{width:min(100%,260px);height:44px;accent-color:var(--accent)}
 #notice .plain{border-color:var(--soft);margin:8px 8px 0 0}
 #toasts{position:fixed;left:32px;top:118px;display:grid;gap:8px;z-index:5;pointer-events:none;max-width:min(360px,calc(100vw - 32px))}
 #toasts div{background:var(--pop);color:var(--text);padding:10px 14px;border-radius:8px;font-weight:500;box-shadow:0 4px 0 #0005}
+.ratio{text-align:right}.ratio small{display:block;margin-top:5px;font:500 14px/1 "Alegreya Sans",sans-serif;color:var(--soft)}
+.live{background:var(--mid);box-shadow:inset 0 0 0 2px var(--accent)}.live .ratio small{color:var(--text);font-weight:700}
+.sounds b{color:var(--brass);font-weight:700}
+.keys{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px}
+.keys button{min-height:64px;border:0;border-radius:8px;background:var(--fill);color:#f1eee7;padding:4px 0;line-height:1.1;touch-action:manipulation}
+.keys button:active{background:var(--accent)}
+.keys b{display:block;font:700 24px/1.1 Alegreya,serif;font-variant-numeric:lining-nums}.keys small{font-size:14px}
+.line{grid-column:1/-1;height:44px;display:flex;align-items:flex-end;gap:3px}
+.line i{flex:1 1 0;border-radius:3px;background:var(--line)}.line i.hit{background:var(--brass)}.line i.now{background:var(--text)}
 @media(max-width:800px){
   html,body{height:auto}
   main{display:block;height:auto}
@@ -87,4 +96,4 @@ input[type=range]{width:min(100%,260px);height:44px;accent-color:var(--accent)}
   #side{display:block}#panel{overflow:visible;padding:12px 12px 80px}
   nav{overflow-x:auto}nav button{padding:0 5px;font-size:14px}#toasts{left:20px;top:84px}
 }
-@media(max-width:420px){.bell{grid-template-columns:auto minmax(0,1fr)}.bell .buy{grid-column:1/-1}}
+@media(max-width:420px){.keys{grid-template-columns:repeat(4,minmax(0,1fr))}.bell{grid-template-columns:auto minmax(0,1fr)}.bell .buy{grid-column:1/-1}}

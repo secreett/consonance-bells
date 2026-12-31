@@ -15,7 +15,7 @@ function retune() {
 }
 function hunt() { // hang a missing interval if the bells and reach allow it
   for (const it of C.INTERVALS) {
-    if (s.found[it.id] || it.parts.length > s.bells.length || it.parts.at(-1) > C.reach(s)) continue;
+    if (s.found[it.id] || it.bass || it.parts.length > s.bells.length || it.parts.at(-1) > C.reach(s)) continue;
     it.parts.forEach((k, i) => C.tune(s, i, k)); 
     C.discover(s); return true;
   }
@@ -27,6 +27,8 @@ while ((!s.won || s.drops < drops) && s.played < 40 * 3600) {
   s.swing = skill * C.swingCap(s);
   C.earn(s, C.perSecond(s) * dt); s.played += dt; t += dt;
   if (t % 30 < dt) { if (!hunt()) retune(); }
+  // a patient player learns one open melody every five minutes
+  if (t % 300 < dt) { const x = C.SONGS.find(x => !s.songs[x.id] && C.songOpen(s, x) && new Set(x.notes).size <= s.bells.length); if (x) s.songs[x.id] = 1; }
   C.automate(s);
   for (let n = 0; n < 30; n++) {
     const base = C.perSecond(s); let best = null, score = 0;
@@ -52,4 +54,4 @@ while ((!s.won || s.drops < drops) && s.played < 40 * 3600) {
     for (const id in C.PERKS) C.buyPerk(s, id); while (C.buyAlloy(s));
   }
 }
-log(`end: tone ${s.tone.toExponential(1)} run ${s.run.toExponential(1)} bronze ${s.bronzeEver} alloy ${s.alloy} found ${C.foundCount(s)} ps ${C.perSecond(s).toExponential(1)} shop ${JSON.stringify(s.shop)} bells ${s.bells.map(b=>b.k+'/'+b.lvl)}`);
+log(`end: tone ${s.tone.toExponential(1)} run ${s.run.toExponential(1)} bronze ${s.bronzeEver} alloy ${s.alloy} found ${C.foundCount(s)} songs ${C.songCount(s)} sounding ${C.active(s).map(i => i.id)} ps ${C.perSecond(s).toExponential(1)} shop ${JSON.stringify(s.shop)} bells ${s.bells.map(b=>b.k+'/'+b.lvl)}`);

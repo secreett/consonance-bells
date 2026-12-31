@@ -17,6 +17,7 @@ const savePref = () => store.set(PREF, JSON.stringify(pref));
 
 let S = decode(store.get(KEY) || '') || C.fresh();
 let list = [], income = 0, tab = 'bells', armed = '', armedTimer = 0, cloudWaiting = null;
+let page = 'list', played = [], quiet = 0; // notes rung by hand, and until when the tower keeps silent for them
 const seen = {};
 
 // --- numbers
@@ -60,7 +61,7 @@ function chime(k) {
 
 // Basses hum at the start of every cycle, three octaves below a bell with the same number.
 function drone(n, i) {
-  if (!ac || ac.state !== 'running' || !pref.vol || document.hidden) return;
+  if (performance.now() < quiet || !ac || ac.state !== 'running' || !pref.vol || document.hidden) return;
   const t = ac.currentTime, len = Math.min(5, C.cycle(S) * 1.1), f = 98 * n / 8;
   [1, 2, 3, 4, 6].forEach((h, j) => {
     if (f * h < 30) return;
@@ -79,7 +80,8 @@ let turn = 0, hitThisTurn = false;
 
 function strike(e) {
   C.earn(S, e.pay * C.swingMult(S));
-  for (const i of e.who) { chime(S.bells[i].k); fx.glow[i] = 1; }
+  const loud = performance.now() >= quiet;
+  for (const i of e.who) { if (loud) chime(S.bells[i].k); fx.glow[i] = 1; }
   fx.ring.push({ who: e.who.slice(), age: 0 });
   if (e.who.length > 1) fx.text.push({ i: e.who[e.who.length - 1], s: '+' + fmt(e.pay * C.swingMult(S)), age: 0 });
   if (e.at === 0 && S.bells.length > 1) fx.flash = 1;
@@ -87,10 +89,10 @@ function strike(e) {
 }
 function endTurn() {
   turn++;
-  if (!hitThisTurn && S.swing > 0) S.swing = Math.max(0, S.swing - 1);
+  if (!hitThisTurn && S.swing > 0 && !C.boost(S).hold) S.swing = Math.max(0, S.swing - 1);
   hitThisTurn = false;
   const got = C.discover(S);
-  if (got.length) { got.forEach(id => toast(T.foundToast(T.intervals[id]))); rebuild(); paint(); }
+  if (got.length) { got.forEach(id => toast(T.foundToast(T.intervals[id], T.effects[id]))); rebuild(); paint(); }
 }
 function step(dt) {
   S.played += dt;
@@ -123,12 +125,32 @@ function press() {
   if (!best || Math.abs(gap) > win) { S.swing = Math.floor(S.swing / 2); fx.miss = 1; return tick(); }
   if (hits.get(best.e.at) === best.lap) return;
   hits.set(best.e.at, best.lap); hitThisTurn = true;
-  S.swing = Math.min(C.swingCap(S), S.swing + 1);
+  S.swing = Math.min(C.swingCap(S), S.swing + 1 + C.boost(S).swing);
   const pay = best.e.pay * C.swingMult(S) * C.hitMult(S);
   C.earn(S, pay);
   fx.text.push({ i: best.e.who[0], s: '+' + fmt(pay), age: 0, hot: true });
   for (const i of best.e.who) fx.glow[i] = 1.6;
   tick();
+}
+
+// --- melodies: ring one bell by hand, or hear how a melody goes
+function ring(i) {
+  const b = S.bells[i]; if (!b) return;
+  wake(); hush(); quiet = performance.now() + 2500;
+  chime(b.k); fx.glow[i] = 1.6; fx.ring.push({ who: [i], age: 0 });
+  played = played.concat(b.k).slice(-32);
+  const got = C.learnSongs(S, played);
+  if (got.length) { got.forEach(id => toast(T.songToast(T.songs[id][0], C.SONG_MULT))); rebuild(); save(); }
+}
+let playing = '', timers = [];
+function hush() { timers.forEach(clearTimeout); timers = []; if (playing) mark(playing, -1); playing = ''; quiet = 0; }
+function mark(id, n) { const line = $('line-' + id); if (line) [...line.children].forEach((e, j) => e.classList.toggle('now', j === n)); }
+function listen(id) {
+  const again = playing === id; hush(); if (again) return;
+  const song = C.SONGS.find(x => x.id === id); let at = 250; // a moment for the sound to wake up
+  playing = id;
+  song.notes.forEach((k, n) => { timers.push(setTimeout(() => { chime(k); mark(id, n); }, at)); at += song.long[n] * 150; });
+  timers.push(setTimeout(() => { hush(); tick(); }, at)); quiet = performance.now() + at;
 }
 
 // --- panels
@@ -141,15 +163,32 @@ const stepper = (kind, i, value, name, input, less, more) => `<div class="tune" 
 const goals = (list, have, name, need) => `<ol>${list.map(m => `<li class="${have >= m.need ? 'got' : ''}"><span>${name[m.id]}</span><b>${need(fmt(m.need), m.need)}</b><i style="width:${Math.min(100, have / m.need * 100)}%"></i></li>`).join('')}</ol>`;
 const counters = o => `<dl>${Object.keys(o).map(k => `<div><dt>${o[k]}</dt><dd id="${k}"></dd></div>`).join('')}</dl>`;
 
+function intervalsView() {
+  const on = new Set(C.active(S).map(i => i.id)), n = C.foundCount(S);
+  return `<p>${T.intervalsTop(n, C.INTERVALS.length, Math.pow(C.INTERVAL_MULT, n).toFixed(2))}</p>` + C.INTERVALS.map(i => S.found[i.id]
+    ? `<div class="row done ${on.has(i.id) ? 'live' : ''}"><div><h3>${T.intervals[i.id]}</h3><p>${T.effects[i.id]}</p></div><div class="ratio">${i.parts.join(':')}<small>${on.has(i.id) ? T.soundingNow : T.silent}</small></div></div>`
+    : `<div class="row"><div><h3>${T.unknown}</h3><p>${T.riddles[i.id]}</p>${C.sounding(S, i) ? `<p><b>${T.ringing}</b></p>` : ''}</div><span class="ratio">?</span></div>`).join('');
+}
+function songsView() {
+  const n = C.songCount(S), open = C.SONGS.filter(x => C.songOpen(S, x)), rest = C.SONGS.length - open.length;
+  return `<p>${T.songsTop(n, C.SONGS.length, Math.pow(C.SONG_MULT, n).toFixed(2))}</p>
+    <div class="hero"><h2>${T.keys}</h2><p>${T.keysSub}</p><div class="keys">${S.bells.map((b, i) => `<button data-act="ring" data-id="${i}" id="ring-${i}" aria-label="${T.keyLabel(i + 1, b.k)}"><b>${b.k}</b><small>${i + 1}</small></button>`).join('')}</div></div>` +
+    open.map(x => {
+      const own = S.songs[x.id], [name, by, clue] = T.songs[x.id], set = [...new Set(x.notes)], lo = Math.min(...set), hi = Math.max(...set), done = C.songProgress(played, x);
+      const bars = x.notes.map((k, j) => `<i class="${j < done ? 'hit' : ''}" style="height:${Math.round(25 + 75 * Math.log(k / lo) / Math.log(hi / lo))}%;flex-grow:${x.long[j]}"></i>`).join('');
+      return `<div class="row song ${own ? 'done' : ''}"><div><h3>${own ? name : T.songUnknown}</h3><p>${own ? by : clue}</p><p>${own ? x.notes.join(' ') : T.songNeeds(set.length, lo, hi)}</p></div><button class="plain" data-act="listen" data-id="${x.id}" id="listen-${x.id}"></button><div class="line" id="line-${x.id}" role="img" aria-label="${T.songLine}">${bars}</div></div>`;
+    }).join('') + (rest ? `<p>${T.songsLocked(rest)}</p>` : '');
+}
+
 const views = {
   bells: () => `<div class="set"><span>${T.amount}</span>${[1, 10, 'max'].map(a => `<button class="plain" data-act="amount" data-id="${a}" aria-pressed="${pref.amount === a}">${a === 'max' ? T.max : '×' + a}</button>`).join('')}<span id="best"></span></div>
+    ${C.foundCount(S) ? `<p class="sounds">${(on => on.length ? T.sounds(on.map(i => T.intervals[i.id]).join(', ')) : T.soundsNone)(C.active(S))}</p>` : ''}
     <div class="slots" role="group" aria-label="${T.presets}"><h3>${T.presets}</h3>${S.presets.map((p, n) => `<div><button class="load" data-act="load" data-id="${n}" id="load-${n}" aria-label="${T.presetLoad(n + 1)}${p ? ': ' + p.join(', ') : ''}" ${p ? '' : 'disabled'}><b>${n + 1}</b><span>${p ? p.join(' ') : T.presetEmpty}</span></button><button class="keep" data-act="keep" data-id="${n}" id="keep-${n}" aria-label="${T.presetStore(n + 1)}"></button></div>`).join('')}</div>` +
     S.bells.map((b, i) => `<div class="row bell">${stepper('', i, b.k, T.beats + ', ' + T.bell(i + 1), T.beatInput(i + 1), T.less, T.more)}
       <div><h3>${T.bell(i + 1)}</h3><p id="lvl-${i}"></p><p id="worth-${i}"></p></div>${buyBtn('level', i)}</div>`).join('') +
     (S.bells.length < C.MAX_BELLS ? `<div class="row"><div><h3>${T.hang}</h3><p id="hangsub"></p></div>${buyBtn('hang', 0)}</div>` : `<p>${T.full}</p>`),
   shop: () => Object.keys(C.SHOP).map(id => `<div class="row"><div><h3>${T.shop[id][0]}</h3><p id="shoptext-${id}"></p></div>${buyBtn('shop', id)}</div>`).join(''),
-  intervals: () => `<p>${T.intervalsTop(C.foundCount(S), C.INTERVALS.length, Math.pow(C.INTERVAL_MULT, C.foundCount(S)).toFixed(2))}</p>` +
-    C.INTERVALS.map(i => `<div class="row ${S.found[i.id] ? 'done' : ''}"><div><h3>${T.intervals[i.id]}</h3>${S.found[i.id] ? `<p>${T.found}</p>` : C.sounding(S, i.parts) ? `<p>${T.ringing}</p>` : ''}</div><span class="ratio">${i.parts.join(':')}</span></div>`).join(''),
+  intervals: () => `<div class="set">${['list', 'songs'].map(p => `<button class="plain" data-act="page" data-id="${p}" id="page-${p}" aria-pressed="${page === p}">${T.pages[p]}</button>`).join('')}</div>` + (page === 'songs' ? songsView() : intervalsView()),
   foundry: () => `<div class="hero"><h2>${T.foundry}</h2><p>${T.foundrySub}</p>${counters({ bronzeNow: T.bronzeNow, bronzeAll: T.bronzeAll, bronzeBest: T.bronzeBest, bronzeBonus: T.bronzeBonus })}<button class="buy wide" id="melt" data-act="melt"></button><p id="next"></p></div>
     <div class="hero goals"><h2>${T.milestones}</h2><p>${T.milestonesSub}</p>${goals(C.MILESTONES, S.bestMelt, T.goals, T.need)}</div>` +
     Object.keys(C.PERKS).map(id => { const own = S.perks[id]; return `<div class="row ${own ? 'done' : ''}"><div><h3>${T.perks[id][0]}</h3><p>${T.perks[id][1]}</p></div>${own ? (id in S.auto ? `<button class="plain" data-act="auto" data-id="${id}" aria-pressed="${S.auto[id]}">${S.auto[id] ? T.on : T.off}</button>` : `<span>${T.bought}</span>`) : buyBtn('perk', id)}</div>`; }).join('') +
@@ -199,13 +238,13 @@ const buy = (id, label, cost, ok) => { const e = $(id); if (!e) return; put(id, 
 function tick() { // cheap text refresh, about 8 times a second
   put('tone', fmt(S.tone)); put('rate', T.perSec(fmt(C.swingMult(S) * income / C.cycle(S))));
   put('swing', T.swing(Math.floor(S.swing), C.swingCap(S), Math.round((C.swingMult(S) - 1) * 100)));
-  put('hint', T.hints[S.bells.length < 2 ? 0 : S.bells.length < 3 ? (S.shop.reach ? 2 : 1) : C.foundCount(S) < 4 ? 3 : Math.floor(S.played / 30) % (S.basses.length ? 5 : 4)]);
+  put('hint', T.hints[S.bells.length < 2 ? 0 : S.bells.length < 3 ? (S.shop.reach ? 2 : 1) : C.foundCount(S) < 4 ? 3 : Math.floor(S.played / 30) % (S.basses.length ? 6 : 5)]);
   if (tab === 'bells') {
     put('best', T.best(C.reach(S)));
     const m = C.globalMult(S);
     S.bells.forEach((b, i) => {
       const q = C.levelQuote(S, i, pref.amount);
-      put('lvl-' + i, T.level(b.lvl)); put('worth-' + i, T.worth(fmt(C.bellValue(i, b.lvl) * m * C.bassMult(S, b.k))) + (C.bassMult(S, b.k) > 1 ? '<br>' + T.lifted(fmt(C.bassMult(S, b.k))) : ''));
+      put('lvl-' + i, T.level(b.lvl)); put('worth-' + i, T.worth(fmt(C.bellValue(i, b.lvl) * m * C.bassMult(S, b.k) * (i === S.bells.length - 1 ? C.boost(S).heavy : 1))) + (C.bassMult(S, b.k) > 1 ? '<br>' + T.lifted(fmt(C.bassMult(S, b.k))) : ''));
       buy('level-' + i, T.up(q.n), fmt(q.cost), q.ok);
     });
     S.presets.forEach((p, n) => put('keep-' + n, armed === 'keep' + n ? T.presetOver : T.presetSave));
@@ -218,6 +257,8 @@ function tick() { // cheap text refresh, about 8 times a second
       if (C.shopMaxed(S, id)) buy('shop-' + id, T.maxed, '', false);
       else buy('shop-' + id, fmt(C.shopCost(S, id)), '', S.tone >= C.shopCost(S, id));
     }
+  } else if (tab === 'intervals') {
+    C.SONGS.forEach(x => put('listen-' + x.id, playing === x.id ? T.stop : T.listen));
   } else if (tab === 'foundry') {
     const g = C.meltGain(S);
     put('bronzeNow', fmt(S.bronze)); put('bronzeAll', fmt(S.bronzeEver)); put('bronzeBest', fmt(S.bestMelt)); put('bronzeBonus', `×${fmt(1 + S.bronzeEver * 0.05)}`);
@@ -246,6 +287,7 @@ const arm = id => { if (armed === id) { armed = ''; return true; } armed = id; c
 
 function adopt(s) { S = s; hits.clear(); swingNow.length = 0; rebuild(); paint(); save(); }
 const acts = {
+  page(id) { page = id; $('panel').scrollTop = 0; }, ring(id) { ring(+id); }, listen,
   tab(id) { tab = id; seen[id] = 1; $('panel').scrollTop = 0; },
   amount(id) { pref.amount = id === 'max' ? 'max' : +id; savePref(); },
   down(id) { C.tune(S, +id, S.bells[id].k - 1); }, up(id) { C.tune(S, +id, S.bells[id].k + 1); },
@@ -308,6 +350,12 @@ document.addEventListener('keydown', e => {
   if (e.code !== 'Space' && !(e.key === 'Enter' && e.target === $('scene'))) return;
   if (e.target.closest('textarea,input:not([type=range])') || (byTab && e.target.closest('button'))) { rang = false; return; }
   e.preventDefault(); rang = e.code === 'Space'; if (!e.repeat) press();
+});
+// Keys 1 to 8 ring single bells.
+document.addEventListener('keydown', e => {
+  const n = /^(?:Digit|Numpad)([1-8])$/.exec(e.code);
+  if (!n || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.target.closest('textarea,input:not([type=range])')) return;
+  ring(n[1] - 1); paint();
 });
 // Firefox clicks a focused button when Space is released, so that is cancelled too.
 document.addEventListener('keyup', e => { if (e.code === 'Space' && rang) { rang = false; e.preventDefault(); } });
