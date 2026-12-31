@@ -8,9 +8,10 @@ const encode = s => btoa(JSON.stringify(s));
 const decode = t => { try { return C.clean(JSON.parse(atob(String(t).trim()))); } catch (e) { return null; } };
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
-const pref = Object.assign({ vol: 0.35, amount: 1, scene: 'night', askMelt: true }, parse(store.get(PREF)) || {});
+const pref = Object.assign({ vol: 0.35, amount: 1, scene: 'night', askMelt: true, sound: 'melody' }, parse(store.get(PREF)) || {});
 const T = window.TEXT;
 if (!SCENES[pref.scene]) pref.scene = 'night';
+if (!T.sounding[pref.sound]) pref.sound = 'melody';
 let P = SCENES[pref.scene];
 document.documentElement.dataset.scene = pref.scene;
 const savePref = () => store.set(PREF, JSON.stringify(pref));
@@ -37,13 +38,18 @@ function toast(text) {
   setTimeout(() => d.remove(), 5000);
 }
 
-// --- sound: beats are pitches too, so the ratios you hang are the intervals you hear
-let ac = null, out = null, voices = 0;
+// --- sound: rung by hand, beats are pitches too, so the ratios you hang are the intervals you hear
+let ac = null, out = null, soft = null, voices = 0;
 function wake() {
   if (!ac) try {
     ac = new (window.AudioContext || window.webkitAudioContext)();
     const comp = ac.createDynamicsCompressor(); out = ac.createGain();
     out.gain.value = pref.vol; out.connect(comp); comp.connect(ac.destination);
+    // The belfry's own playing goes through a warm filter and a short echo made of fading noise.
+    soft = ac.createBiquadFilter(); soft.type = 'lowpass'; soft.frequency.value = 3200; soft.connect(out);
+    const n = Math.floor(ac.sampleRate * 2.2), room = ac.createBuffer(2, n, ac.sampleRate), echo = ac.createConvolver(), wet = ac.createGain();
+    for (const c of [0, 1]) { const d = room.getChannelData(c); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3); }
+    echo.buffer = room; wet.gain.value = 0.3; soft.connect(echo); echo.connect(wet); wet.connect(out);
   } catch (e) { ac = null; }
   if (ac && ac.state === 'suspended') ac.resume().catch(() => {});
 }
@@ -57,6 +63,63 @@ function chime(k, delay = 0, most = 36) {
     g.gain.exponentialRampToValueAtTime(0.0001, t + len);
     o.connect(g); g.connect(out); voices++; o.onended = () => voices--; o.start(t); o.stop(t + len);
   });
+}
+
+// --- the belfry as a band. Bells take notes of the current chord, low beats low, and the chord moves on every cycle.
+// The cycle is cut into short slots: the fullest strike of a slot carries the tune, the others stay in the background.
+const CHORDS = [[0, 2, 4, 7], [9, 0, 4, 7], [5, 7, 9, 0], [7, 9, 11, 2], [0, 2, 4, 7], [4, 7, 11, 2], [5, 7, 9, 0], [7, 9, 11, 2]]; // notes above C, root first
+const TURNS = [0, 0, 1, 0, 2, 1, 0, 1]; // with few bells, lone strikes wander over the chord to make a tune
+let chordAt = 0, sung = 0, notes = [], tones = [], streak = 0;
+function tuneUp() { // a note for every bell, all different, in the order of their beats
+  const pcs = CHORDS[chordAt]; tones = [];
+  for (let m = 45; m <= 86; m++) if (pcs.includes(m % 12)) tones.push(m);
+  const ks = [...new Set(S.bells.map(b => b.k))].sort((a, b) => a - b), at = [];
+  ks.forEach((k, i) => {
+    const want = 48 + 7 * Math.log2(k); let best = 0;
+    tones.forEach((m, j) => { if (Math.abs(m - want) < Math.abs(tones[best] - want)) best = j; });
+    at.push(i ? Math.max(best, at[i - 1] + 1) : best);
+  });
+  const over = Math.max(0, at[at.length - 1] - (tones.length - 3));
+  notes = S.bells.map(b => Math.max(0, at[ks.indexOf(b.k)] - over));
+}
+function arrange() {
+  const calmly = pref.sound === 'calm', slots = Math.max(3, Math.round(C.cycle(S) / (calmly ? 0.8 : 0.32))), best = [];
+  for (const e of list) { const i = Math.floor(e.at * slots + 1e-6), b = best[i]; e.slot = i; if (!b || e.who.length > b.who.length) best[i] = e; }
+  for (const e of list) e.vol = best[e.slot] === e ? (e.who.length > 1 ? 1 : 0.7) : calmly ? 0 : 0.1;
+}
+function voice(m, vol, delay = 0) {
+  if (!ac || ac.state !== 'running' || !pref.vol || document.hidden || vol <= 0 || voices > 80) return;
+  const t = ac.currentTime + delay, f = 440 * Math.pow(2, (m - 69) / 12), len = 2.4 * Math.pow(2, (60 - m) / 24);
+  [[1, 0.2, 1], [0.5, 0.05, 1], [2, 0.05, 0.6], [3, 0.018, 0.35], [5.4, 0.008, 0.12]].forEach(([r, v, l]) => {
+    const o = ac.createOscillator(), a = ac.createGain();
+    o.frequency.value = f * r;
+    a.gain.setValueAtTime(0, t); a.gain.linearRampToValueAtTime(v * vol, t + 0.01); a.gain.exponentialRampToValueAtTime(0.0001, t + len * l);
+    o.connect(a); a.connect(soft); voices++; o.onended = () => voices--; o.start(t); o.stop(t + len * l);
+  });
+}
+function pad(m, vol) { // a slow low note under the whole cycle
+  if (!ac || ac.state !== 'running' || !pref.vol || document.hidden) return;
+  const t = ac.currentTime, len = Math.min(8, C.cycle(S) * 1.25);
+  [[1, 1], [2, 0.35], [3, 0.1]].forEach(([h, v]) => {
+    const o = ac.createOscillator(), a = ac.createGain();
+    o.frequency.value = 440 * Math.pow(2, (m - 69) / 12) * h;
+    a.gain.setValueAtTime(0, t); a.gain.linearRampToValueAtTime(vol * v, t + Math.min(0.5, len * 0.2)); a.gain.linearRampToValueAtTime(0, t + len);
+    o.connect(a); a.connect(soft); o.start(t); o.stop(t + len);
+  });
+}
+function sing(e) {
+  if (e.at === 0) { // a new cycle: the next chord, two cycles each when they are short
+    if (++sung % (C.cycle(S) < 2.4 ? 2 : 1) === 0) { chordAt = (chordAt + 1) % CHORDS.length; tuneUp(); }
+    if (performance.now() >= quiet) { const root = CHORDS[chordAt][0], low = root > 7 ? 24 + root : 36 + root; pad(low, 0.09); S.basses.forEach((b, i) => pad(low + [12, 7, 19, 16 - (chordAt % 4 === 1 || chordAt === 5 ? 1 : 0)][i], 0.035)); }
+  }
+  if (performance.now() < quiet) return;
+  const n = e.who.length;
+  if (n === 1) {
+    const turn = S.bells.length < 4 && e.vol > 0.1 ? TURNS[Math.floor(e.at * 8 + sung * 3) % 8] : 0;
+    return voice(tones[Math.min(tones.length - 1, notes[e.who[0]] + turn)], e.vol);
+  }
+  // chords are strummed from low to high
+  [...new Set(e.who.map(i => notes[i]))].sort((a, b) => a - b).forEach((j, i) => voice(tones[j], e.vol * 1.15 / Math.sqrt(n), i * (e.at === 0 ? 0.045 : 0.02)));
 }
 
 // Basses hum at the start of every cycle, three octaves below a bell with the same number.
@@ -73,7 +136,7 @@ function drone(n, i) {
 }
 
 // --- time
-const rebuild = () => { list = C.events(S); income = C.perCycle(S); };
+const rebuild = () => { list = C.events(S); income = C.perCycle(S); arrange(); tuneUp(); };
 const fx = { ring: [], text: [], flash: 0, glow: [], miss: 0 };
 let hits = new Map(); // chord position -> cycle number already struck by hand
 let turn = 0, hitThisTurn = false;
@@ -81,12 +144,13 @@ let turn = 0, hitThisTurn = false;
 function strike(e) {
   C.earn(S, e.pay * C.swingMult(S));
   if (S.score.on) return; // the bells show and play the player's music, income goes on as usual
-  const loud = performance.now() >= quiet;
-  for (const i of e.who) { if (loud) chime(S.bells[i].k); fx.glow[i] = 1; }
+  const plain = pref.sound === 'plain', loud = performance.now() >= quiet;
+  if (!plain) sing(e);
+  for (const i of e.who) { if (plain && loud) chime(S.bells[i].k); fx.glow[i] = 1; }
   fx.ring.push({ who: e.who.slice(), age: 0 });
   if (e.who.length > 1) fx.text.push({ i: e.who[e.who.length - 1], s: '+' + fmt(e.pay * C.swingMult(S)), age: 0 });
   if (e.at === 0 && S.bells.length > 1) fx.flash = 1;
-  if (e.at === 0) S.basses.forEach((b, i) => drone(b.n, i));
+  if (plain && e.at === 0) S.basses.forEach((b, i) => drone(b.n, i));
 }
 function endTurn() {
   turn++;
@@ -124,9 +188,11 @@ function press() {
     const d = (e.at + lap - S.phase) * len;
     if (Math.abs(d) < Math.abs(gap)) { gap = d; best = { e, lap: turn + lap }; }
   }
-  if (!best || Math.abs(gap) > win) { S.swing = Math.floor(S.swing / 2); fx.miss = 1; return tick(); }
+  if (!best || Math.abs(gap) > win) { S.swing = Math.floor(S.swing / 2); fx.miss = 1; streak = 0; return tick(); }
   if (hits.get(best.e.at) === best.lap) return;
   hits.set(best.e.at, best.lap); hitThisTurn = true;
+  // a run of good hits climbs the chord and starts again
+  if (pref.sound !== 'plain') voice(tones[Math.max(0, tones.length - 9) + streak++ % 8], 0.55);
   S.swing = Math.min(C.swingCap(S), S.swing + 1 + C.boost(S).swing);
   const pay = best.e.pay * C.swingMult(S) * C.hitMult(S);
   C.earn(S, pay);
@@ -277,6 +343,7 @@ const views = {
   settings: () => `<h2>${T.background}</h2><div class="scenes">${Object.keys(SCENES).map(n => `<button data-act="scene" data-id="${n}" id="scene-${n}" aria-pressed="${pref.scene === n}"><canvas data-thumb="${n}"></canvas>${T.scenes[n]}</button>`).join('')}</div>
     <h2>${T.asking}</h2><div class="row"><h3>${T.askMelt}</h3><button class="plain" data-act="askmelt" id="askmelt" aria-label="${T.askMelt}" aria-pressed="${pref.askMelt}">${pref.askMelt ? T.on : T.off}</button></div>
     <h2><label for="vol">${T.volume}</label></h2><input type="range" id="vol" min="0" max="1" step="0.01" value="${pref.vol}">
+    <h2>${T.soundTitle}</h2><div class="set">${Object.keys(T.sounding).map(s => `<button class="plain" data-act="sound" data-id="${s}" id="sound-${s}" aria-pressed="${pref.sound === s}">${T.sounding[s][0]}</button>`).join('')}</div><p>${T.sounding[pref.sound][1]}</p>
     <h2>${T.saves}</h2><p>${T.saveSub}</p><p id="cloud"></p><div class="set"><button class="plain" data-act="file" id="file">${T.file}</button><button class="plain" data-act="open" id="open">${T.open}</button><input type="file" id="pick" accept=".txt,text/plain" hidden></div><textarea id="code" aria-label="${T.codeLabel}" spellcheck="false"></textarea>
     <div class="set"><button class="plain" data-act="export">${T.exp}</button><button class="plain" data-act="import">${T.imp}</button><button class="plain" data-act="wipe" id="wipe">${T.wipe}</button></div>
     <h2>${T.stats}</h2><p id="stats"></p>`,
@@ -428,6 +495,7 @@ const acts = {
   load(id) { if (!C.loadPreset(S, +id)) toast(T.presetPart); },
   keep(id) { const p = S.presets[id]; if (p && !C.matchesPreset(S, p) && !arm('keep' + id)) return; C.storePreset(S, +id); save(); },
   scene(id) { pref.scene = id; P = SCENES[id]; document.documentElement.dataset.scene = id; savePref(); },
+  sound(id) { pref.sound = id; savePref(); },
   askmelt() { pref.askMelt = !pref.askMelt; savePref(); },
   file() {
     const d = new Date(), two = n => String(n).padStart(2, '0'), a = document.createElement('a');

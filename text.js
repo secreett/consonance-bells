@@ -140,6 +140,11 @@ window.TEXT = {
   smelter: 'Smelter', smelterSub: 'Melts when that would add half of all your bronze, then buys alloy.', dropped: n => `The belfry sinks into the bass. +${n} hum`,
   background: 'Background', scenes: { night: 'Night', retro: 'Retrowave', aurora: 'Aurora', sea: 'Moonlit sea', dawn: 'Dawn' },
   asking: 'Foundry', askMelt: 'Ask before melting',
+  soundTitle: 'Belfry sound', sounding: {
+    melody: ['Melody', 'The bells follow a moving chord, and the fullest strikes carry a tune.'],
+    calm: ['Calm', 'Fewer notes, only the main strikes.'],
+    plain: ['Plain bells', 'Every strike sounds at the exact pitch of its beats.'],
+  },
   volume: 'Bell volume', file: 'Save to .txt file', open: 'Load from file', fileSent: 'Save file created.', saves: 'Save', saveSub: 'The game saves itself in this browser every 10 seconds.', exp: 'Show save code', imp: 'Load this code', wipe: 'Erase everything', wipeSure: 'Press again to erase', codeLabel: 'Save code',
   badCode: 'That code is not a valid save.', loaded: 'Save loaded.', cloudOk: 'Cloud save on galaxy is working.', cloudOff: 'Log in to galaxy to keep a cloud save.', cloudBad: 'The cloud save failed. Your local save is fine.',
   cloudAsk: (a, b) => `The cloud save has more play time (${a}) than this browser (${b}). Load it?`, useCloud: 'Load cloud save', keepLocal: 'Keep this one',
