@@ -190,7 +190,7 @@
   // Rows are beats like those of the bells, played divided by oct. Music never changes income.
   const BAR = 16, MAX_BARS = 16, OCTAVES = [8, 4, 2, 1], MAX_NOTE = 64;
   const ROWS = { major: [24, 27, 30, 32, 36, 40, 45, 48], five: [24, 27, 30, 36, 40, 48, 54, 60] };
-  function newScore() { return { on: false, rows: ROWS.major.slice(), bpm: 110, oct: 4, steps: Array(BAR * 4).fill(0) }; }
+  function newScore() { return { on: false, rows: ROWS.major.slice(), bpm: 110, oct: 8, steps: Array(BAR * 4).fill(0) }; }
   const isInt = (x, lo, hi) => Number.isInteger(x) && x >= lo && x <= hi;
   function goodScore(x) {
     return !!x && Array.isArray(x.rows) && x.rows.length === 8 && x.rows.every(k => isInt(k, 1, MAX_NOTE)) && isInt(x.bpm, 40, 240) && OCTAVES.includes(x.oct) &&
@@ -209,7 +209,7 @@
     const steps = Array(BAR * Math.min(MAX_BARS, Math.ceil(total / BAR))).fill(0);
     let at = 0;
     song.notes.forEach((k, i) => { const r = rows.indexOf(k); if (r >= 0 && at < steps.length) steps[at] |= 1 << r; at += song.long[i]; });
-    return { rows, bpm: 100, oct: top > 32 ? 4 : top > 16 ? 2 : 1, steps };
+    return { rows, bpm: 100, oct: top > 24 ? 8 : top > 12 ? 4 : 2, steps };
   }
   // Shared as text: rows / tempo / octave / steps, where a dot is an empty step and two hex digits are the rows that sound.
   const scoreCode = x => [x.rows.join('.'), x.bpm, x.oct, x.steps.map(n => (n ? n.toString(16).padStart(2, '0') : '.')).join('')].join('/');

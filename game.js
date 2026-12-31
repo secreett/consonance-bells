@@ -191,7 +191,7 @@ const chord = (...rows) => rows.reduce((n, r) => n | 1 << r, 0);
 function example() { // broken chords in a common progression
   const steps = [];
   for (const [a, b, c] of [[0, 2, 4], [2, 5, 7], [3, 5, 7], [1, 4, 6]]) [chord(a, b, c), 0, chord(b), chord(c), 0, chord(b), chord(a), 0, chord(a, c), 0, chord(b), 0, chord(c), chord(b), chord(a), 0].forEach(n => steps.push(n));
-  return { rows: C.ROWS.major.slice(), bpm: 110, oct: 4, steps };
+  return { rows: C.ROWS.major.slice(), bpm: 110, oct: 8, steps };
 }
 
 // --- panels
