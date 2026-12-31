@@ -17,7 +17,7 @@ const savePref = () => store.set(PREF, JSON.stringify(pref));
 
 let S = decode(store.get(KEY) || '') || C.fresh();
 let list = [], income = 0, tab = 'bells', armed = '', armedTimer = 0, cloudWaiting = null;
-let page = 'list', played = [], quiet = 0; // notes rung by hand, and until when the tower keeps silent for them
+let page = 'list', bassPage = 'drop', played = [], quiet = 0; // notes rung by hand, and until when the tower keeps silent for them
 const seen = {};
 
 // --- numbers
@@ -47,13 +47,13 @@ function wake() {
   } catch (e) { ac = null; }
   if (ac && ac.state === 'suspended') ac.resume().catch(() => {});
 }
-function chime(k) {
+function chime(k, loud = 1) {
   if (!ac || ac.state !== 'running' || !pref.vol || document.hidden || voices > 36) return;
   const t = ac.currentTime, f = 98 * k, long = 2.6 / Math.sqrt(k) + 0.25;
   [[1, 0.22], [2.4, 0.07], [0.5, 0.06]].forEach(([r, v], n) => {
     const o = ac.createOscillator(), g = ac.createGain(), len = n === 1 ? long * 0.4 : long;
     o.frequency.value = f * r;
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v / (1 + k * 0.09), t + 0.004);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(loud * v / (1 + k * 0.09), t + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, t + len);
     o.connect(g); g.connect(out); voices++; o.onended = () => voices--; o.start(t); o.stop(t + len);
   });
@@ -80,8 +80,9 @@ let turn = 0, hitThisTurn = false;
 
 function strike(e) {
   C.earn(S, e.pay * C.swingMult(S));
-  const loud = performance.now() >= quiet;
-  for (const i of e.who) { if (loud) chime(S.bells[i].k); fx.glow[i] = 1; }
+  if (e.at === 0 && S.tune.on && S.tune.notes.length && !playing && !record && performance.now() >= quiet) play('tower', S.tune);
+  const loud = performance.now() < quiet ? 0 : playing === 'tower' ? 0.25 : 1; // the tower plays softly under its own melody
+  for (const i of e.who) { if (loud) chime(S.bells[i].k, loud); fx.glow[i] = 1; }
   fx.ring.push({ who: e.who.slice(), age: 0 });
   if (e.who.length > 1) fx.text.push({ i: e.who[e.who.length - 1], s: '+' + fmt(e.pay * C.swingMult(S)), age: 0 });
   if (e.at === 0 && S.bells.length > 1) fx.flash = 1;
@@ -138,19 +139,31 @@ function ring(i) {
   const b = S.bells[i]; if (!b) return;
   wake(); hush(); quiet = performance.now() + 2500;
   chime(b.k); fx.glow[i] = 1.6; fx.ring.push({ who: [i], age: 0 });
+  if (record) { record.push({ k: b.k, t: performance.now() }); if (record.length >= C.TUNE_MAX) endRecord(); }
   played = played.concat(b.k).slice(-32);
   const got = C.learnSongs(S, played);
   if (got.length) { got.forEach(id => toast(T.songToast(T.songs[id][0], C.SONG_MULT))); rebuild(); save(); }
 }
-let playing = '', timers = [];
+let playing = '', timers = [], record = null; // what sounds now ('tower' is the player's melody on the grand chord), and notes being recorded
+function endRecord() {
+  const r = record; record = null;
+  if (!r || !r.length) return;
+  const long = r.map((n, i) => (r[i + 1] ? Math.min(16, Math.max(1, Math.round((r[i + 1].t - n.t) / 150))) : 4));
+  S.tune = { notes: r.map(n => n.k), long, on: S.tune.on }; quiet = 0; save();
+}
 function hush() { timers.forEach(clearTimeout); timers = []; if (playing) mark(playing, -1); playing = ''; quiet = 0; }
-function mark(id, n) { const line = $('line-' + id); if (line) [...line.children].forEach((e, j) => e.classList.toggle('now', j === n)); }
+function mark(id, n) { const line = $('line-' + (id === 'tower' ? 'mine' : id)); if (line) [...line.children].forEach((e, j) => e.classList.toggle('now', j === n)); }
 function listen(id) {
   const again = playing === id; hush(); if (again) return;
-  const song = C.SONGS.find(x => x.id === id); let at = 250; // a moment for the sound to wake up
+  const song = id === 'mine' ? S.tune : C.SONGS.find(x => x.id === id);
+  if (song && song.notes.length) quiet = performance.now() + play(id, song);
+}
+function play(id, song) {
+  let at = id === 'tower' ? 0 : 250; // a moment for the sound to wake up
   playing = id;
-  song.notes.forEach((k, n) => { timers.push(setTimeout(() => { chime(k); mark(id, n); }, at)); at += song.long[n] * 150; });
-  timers.push(setTimeout(() => { hush(); tick(); }, at)); quiet = performance.now() + at;
+  song.notes.forEach((k, n) => { timers.push(setTimeout(() => { chime(k); mark(id, n); S.bells.forEach((b, i) => { if (b.k === k) fx.glow[i] = 1.6; }); }, at)); at += song.long[n] * 150; });
+  timers.push(setTimeout(() => { hush(); tick(); }, at));
+  return at;
 }
 
 // --- panels
@@ -165,24 +178,45 @@ const counters = o => `<dl>${Object.keys(o).map(k => `<div><dt>${o[k]}</dt><dd i
 
 function intervalsView() {
   const n = C.foundCount(S);
-  return `<p>${T.intervalsTop(n, C.INTERVALS.length, Math.pow(C.INTERVAL_MULT, n).toFixed(2))}</p>${n ? `<p class="sounds">${T.slots(S.chosen.length, C.CHOICES)}</p>` : ''}` + C.INTERVALS.map(i => {
-    const on = S.chosen.includes(i.id), now = C.sounding(S, i);
+  return `<p>${T.intervalsTop(n, C.INTERVALS.length, Math.pow(C.INTERVAL_MULT, n).toFixed(2))}</p>${n ? `<p class="sounds">${S.trial === 'silent' ? T.trialSilent : T.slots(S.chosen.length, C.choices(S))}</p>` : ''}` + C.INTERVALS.map(i => {
+    const on = S.chosen.includes(i.id), now = C.sounding(S, i) && S.trial !== 'silent';
     return S.found[i.id]
       ? `<div class="row done ${on && now ? 'live' : ''}"><div><h3>${T.intervals[i.id]} <span class="ratio">${i.parts.join(':')}</span></h3><p>${T.effects[i.id]}</p><p class="state">${on ? (now ? T.works : T.waits) : now ? T.idle : T.rests}</p></div><button class="plain" data-act="use" data-id="${i.id}" id="use-${i.id}" aria-label="${T.use}: ${T.intervals[i.id]}" aria-pressed="${on}">${on ? T.inUse : T.use}</button></div>`
       : `<div class="row"><div><h3>${T.unknown}</h3><p>${T.riddles[i.id]}</p>${now ? `<p><b>${T.ringing}</b></p>` : ''}</div><span class="ratio">?</span></div>`;
   }).join('');
 }
+const barsOf = (x, done) => { const lo = Math.min(...x.notes), hi = Math.max(...x.notes); return x.notes.map((k, j) => `<i class="${j < done ? 'hit' : ''}" style="height:${Math.round(25 + (hi > lo ? 75 * Math.log(k / lo) / Math.log(hi / lo) : 40))}%;flex-grow:${x.long[j]}"></i>`).join(''); };
+function mineView() {
+  const t = record ? { notes: record.map(n => n.k), long: record.map(() => 2) } : S.tune, has = t.notes.length > 0;
+  return `<div class="hero mine"><h2>${T.mine}</h2><p>${T.mineSub}</p>${has ? `<div class="line" id="line-mine" role="img" aria-label="${T.songLine}">${barsOf(t, record ? 99 : 0)}</div>` : `<p>${T.mineEmpty}</p>`}
+    <div class="set"><button class="plain" data-act="record" id="record" aria-pressed="${!!record}">${record ? T.recording(record.length) : T.record}</button>${has && !record ? `<button class="plain" data-act="listen" data-id="mine" id="listen-mine"></button><button class="plain" data-act="tower" id="tower-on" aria-pressed="${S.tune.on}">${T.tower}: ${S.tune.on ? T.on : T.off}</button><button class="plain" data-act="cleartune" id="cleartune"></button>` : ''}</div>
+    <label for="tunecode">${T.tuneCode}</label><input id="tunecode" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="8.2 10.2 9.2 6.4">
+    <div class="set">${has && !record ? `<button class="plain" data-act="copytune" id="copytune">${T.copy}</button>` : ''}<button class="plain" data-act="loadtune" id="loadtune">${T.loadTune}</button></div></div>`;
+}
 function songsView() {
   const n = C.songCount(S), open = C.SONGS.filter(x => C.songOpen(S, x)), rest = C.SONGS.length - open.length;
   return `<p>${T.songsTop(n, C.SONGS.length, Math.pow(C.SONG_MULT, n).toFixed(2))}</p>
-    <div class="hero"><h2>${T.keys}</h2><p>${T.keysSub}</p><div class="keys">${S.bells.map((b, i) => `<button data-act="ring" data-id="${i}" id="ring-${i}" aria-label="${T.keyLabel(i + 1, b.k)}"><b>${b.k}</b><small>${i + 1}</small></button>`).join('')}</div></div>` +
+    <div class="hero"><h2>${T.keys}</h2><p>${T.keysSub}</p><div class="keys ${S.bells.length > 8 ? 'nine' : ''}">${S.bells.map((b, i) => `<button data-act="ring" data-id="${i}" id="ring-${i}" aria-label="${T.keyLabel(i + 1, b.k)}"><b>${b.k}</b><small>${i + 1}</small></button>`).join('')}</div></div>` + mineView() +
     open.map(x => {
       const own = S.songs[x.id], [name, by, clue] = T.songs[x.id], set = [...new Set(x.notes)], lo = Math.min(...set), hi = Math.max(...set), done = C.songProgress(played, x);
-      const bars = x.notes.map((k, j) => `<i class="${j < done ? 'hit' : ''}" style="height:${Math.round(25 + 75 * Math.log(k / lo) / Math.log(hi / lo))}%;flex-grow:${x.long[j]}"></i>`).join('');
+      const bars = barsOf(x, done);
       return `<div class="row song ${own ? 'done' : ''}"><div><h3>${own ? name : T.songUnknown}</h3><p>${own ? by : clue}</p><p>${own ? x.notes.join(' ') : T.songNeeds(set.length, lo, hi)}</p></div><button class="plain" data-act="listen" data-id="${x.id}" id="listen-${x.id}"></button><div class="line" id="line-${x.id}" role="img" aria-label="${T.songLine}">${bars}</div></div>`;
     }).join('') + (rest ? `<p>${T.songsLocked(rest)}</p>` : '');
 }
 
+const dropView = () => `<div class="hero"><h2>${T.drop}</h2><p>${T.dropSub}</p>${counters({ humNow: T.humNow, humAll: T.humAll, humDrops: T.humDrops, humBonus: T.humBonus })}<button class="buy wide" id="drop" data-act="drop"></button><p id="dropnext"></p></div>
+    <h2>${T.basses}</h2><p>${S.drops ? T.bassesSub : T.bassesLocked}</p>` +
+    S.basses.map((b, i) => `<div class="row bell">${stepper('b', i, b.n, T.bass(i + 1), T.bassInput(i + 1), T.bassLess, T.bassMore)}<div><h3>${T.bass(i + 1)}</h3><p>${T.level(b.lvl)}</p><p>${T.lifts(fmt(C.bassPower(b)), [...new Set(S.bells.map(x => x.k).filter(k => k % b.n === 0))].sort((x, y) => x - y).join(', '))}</p></div>${buyBtn('blevel', i)}</div>`).join('') +
+    (C.canString(S) ? `<div class="row"><div><h3>${T.string}</h3><p>${T.stringSub}</p></div>${buyBtn('string', 0)}</div>` : S.drops ? `<p>${T.bassFull}</p>` : '') +
+    `<div class="hero goals"><h2>${T.dropGoals}</h2><p>${T.dropGoalsSub}</p>${goals(C.DROP_GOALS, S.drops, T.deep, (x, n) => T.drops(n))}</div>`;
+function trialsView() {
+  return `<p>${S.drops ? T.trialsSub : T.trialsLocked}</p>` + C.TRIALS.map(t => {
+    const n = C.wins(S, t.id), all = t.goals.length, [name, rule, reward] = T.trials[t.id], goal = C.trialGoal(S, t.id), open = S.drops >= t.open, now = S.trial === t.id;
+    return `<div class="row ${n ? 'done' : ''} ${now ? 'live' : ''}"><div><h3>${name}</h3><p>${rule}</p><p>${n ? T.trialHave(reward) : T.trialReward(reward)}</p>${open ? `<p class="state">${T.trialWins(n, all)}${goal ? '. ' + T.trialGoal(fmt(goal)) : ''}</p>` : ''}</div>${
+      !open ? `<span>${T.trialOpens(t.open)}</span>` : !goal ? `<span>${T.trialDone}</span>` : now ? '' : `<button class="buy" data-act="trial" data-id="${t.id}" id="trial-${t.id}" ${S.trial ? 'disabled' : ''}></button>`}</div>`;
+  }).join('');
+}
+const trialBar = () => (S.trial ? `<div class="hero trial"><p>${T.trialNow(T.trials[S.trial][0], T.trials[S.trial][1])}</p><div class="bar"><i id="trialbar"></i></div><p id="trialnow"></p><button class="plain" data-act="leave" id="leave"></button></div>` : '');
 const presetText = p => p.beats.join(', ') + (p.effects && p.effects.length ? '. ' + p.effects.map(id => T.intervals[id]).join(', ') : '');
 const views = {
   bells: () => `<div class="set"><span>${T.amount}</span>${[1, 10, 'max'].map(a => `<button class="plain" data-act="amount" data-id="${a}" aria-pressed="${pref.amount === a}">${a === 'max' ? T.max : '×' + a}</button>`).join('')}<span id="best"></span></div>
@@ -190,8 +224,9 @@ const views = {
     <div class="slots" role="group" aria-label="${T.presets}"><h3>${T.presets}</h3>${S.presets.map((p, n) => `<div><button class="load" data-act="load" data-id="${n}" id="load-${n}" aria-label="${T.presetLoad(n + 1)}${p ? ': ' + presetText(p) : ''}" ${p ? `title="${presetText(p)}"` : 'disabled'}><b>${n + 1}</b><span>${p ? p.beats.join(' ') : T.presetEmpty}</span>${p && p.effects ? `<small>${T.presetEffects(p.effects.length)}</small>` : ''}</button><button class="keep" data-act="keep" data-id="${n}" id="keep-${n}" aria-label="${T.presetStore(n + 1)}"></button></div>`).join('')}</div>` +
     S.bells.map((b, i) => `<div class="row bell">${stepper('', i, b.k, T.beats + ', ' + T.bell(i + 1), T.beatInput(i + 1), T.less, T.more)}
       <div><h3>${T.bell(i + 1)}</h3><p id="lvl-${i}"></p><p id="worth-${i}"></p></div>${buyBtn('level', i)}</div>`).join('') +
-    (S.bells.length < C.MAX_BELLS ? `<div class="row"><div><h3>${T.hang}</h3><p id="hangsub"></p></div>${buyBtn('hang', 0)}</div>` : `<p>${T.full}</p>`),
-  shop: () => Object.keys(C.SHOP).map(id => `<div class="row"><div><h3>${T.shop[id][0]}</h3><p id="shoptext-${id}"></p></div>${buyBtn('shop', id)}</div>`).join(''),
+    (S.bells.length < C.maxBells(S) ? `<div class="row"><div><h3>${T.hang}</h3><p id="hangsub"></p></div>${buyBtn('hang', 0)}</div>` : `<p>${T.full(C.maxBells(S))}</p>`),
+  shop: () => Object.keys(C.SHOP).map(id => `<div class="row"><div><h3>${T.shop[id][0]}</h3><p id="shoptext-${id}"></p></div>${buyBtn('shop', id)}</div>`).join('') +
+    `<h2>${T.fittings}</h2><p>${T.fittingsSub}</p>` + C.FITTINGS.map(f => `<div class="pair" role="group" aria-label="${T.pairs[f.id]}">${Object.keys(f.options).map(o => `<button class="${S.fit[f.id] === o ? 'fitted' : ''}" data-act="fit" data-id="${f.id}:${o}" id="fit-${o}" aria-pressed="${S.fit[f.id] === o}"><b>${T.fits[o][0]}</b><span>${T.fits[o][1]}</span><small id="fitcost-${o}"></small></button>`).join('')}</div>`).join(''),
   intervals: () => `<div class="set">${['list', 'songs'].map(p => `<button class="plain" data-act="page" data-id="${p}" id="page-${p}" aria-pressed="${page === p}">${T.pages[p]}</button>`).join('')}</div>` + (page === 'songs' ? songsView() : intervalsView()),
   foundry: () => `<div class="hero"><h2>${T.foundry}</h2><p>${T.foundrySub}</p>${counters({ bronzeNow: T.bronzeNow, bronzeAll: T.bronzeAll, bronzeBest: T.bronzeBest, bronzeBonus: T.bronzeBonus })}<button class="buy wide" id="melt" data-act="melt"></button><p id="next"></p></div>
     <div class="hero goals"><h2>${T.milestones}</h2><p>${T.milestonesSub}</p>${goals(C.MILESTONES, S.bestMelt, T.goals, T.need)}</div>` +
@@ -199,11 +234,7 @@ const views = {
     `<div class="row"><div><h3>${T.alloy(S.alloy + 1)}</h3><p>${T.alloySub}</p></div>${buyBtn('alloy', 0)}</div>` +
     (C.dropped(S, 'smelter') ? `<div class="row done"><div><h3>${T.smelter}</h3><p>${T.smelterSub}</p></div><button class="plain" data-act="auto" data-id="smelter" id="auto-smelter" aria-pressed="${S.auto.smelter}">${S.auto.smelter ? T.on : T.off}</button></div>` : '') +
     `<div class="hero"><h2>${T.great}</h2>${S.won ? `<p>${T.wonAt(span(S.wonAt))}</p>` : `<p>${T.greatSub}</p><button class="buy wide" id="great-0" data-act="great"></button>`}</div>`,
-  bass: () => `<div class="hero"><h2>${T.drop}</h2><p>${T.dropSub}</p>${counters({ humNow: T.humNow, humAll: T.humAll, humDrops: T.humDrops, humBonus: T.humBonus })}<button class="buy wide" id="drop" data-act="drop"></button><p id="dropnext"></p></div>
-    <h2>${T.basses}</h2><p>${S.drops ? T.bassesSub : T.bassesLocked}</p>` +
-    S.basses.map((b, i) => `<div class="row bell">${stepper('b', i, b.n, T.bass(i + 1), T.bassInput(i + 1), T.bassLess, T.bassMore)}<div><h3>${T.bass(i + 1)}</h3><p>${T.level(b.lvl)}</p><p>${T.lifts(fmt(C.bassPower(b)), [...new Set(S.bells.map(x => x.k).filter(k => k % b.n === 0))].sort((x, y) => x - y).join(', '))}</p></div>${buyBtn('blevel', i)}</div>`).join('') +
-    (C.canString(S) ? `<div class="row"><div><h3>${T.string}</h3><p>${T.stringSub}</p></div>${buyBtn('string', 0)}</div>` : S.drops ? `<p>${T.bassFull}</p>` : '') +
-    `<div class="hero goals"><h2>${T.dropGoals}</h2><p>${T.dropGoalsSub}</p>${goals(C.DROP_GOALS, S.drops, T.deep, (x, n) => T.drops(n))}</div>`,
+  bass: () => `<div class="set">${['drop', 'trials'].map(p => `<button class="plain" data-act="basspage" data-id="${p}" id="basspage-${p}" aria-pressed="${bassPage === p}">${T.bassPages[p]}</button>`).join('')}</div>` + (bassPage === 'trials' ? trialsView() : dropView()),
   settings: () => `<h2>${T.background}</h2><div class="scenes">${Object.keys(SCENES).map(n => `<button data-act="scene" data-id="${n}" id="scene-${n}" aria-pressed="${pref.scene === n}"><canvas data-thumb="${n}"></canvas>${T.scenes[n]}</button>`).join('')}</div>
     <h2>${T.asking}</h2><div class="row"><h3>${T.askMelt}</h3><button class="plain" data-act="askmelt" id="askmelt" aria-label="${T.askMelt}" aria-pressed="${pref.askMelt}">${pref.askMelt ? T.on : T.off}</button></div>
     <h2><label for="vol">${T.volume}</label></h2><input type="range" id="vol" min="0" max="1" step="0.01" value="${pref.vol}">
@@ -212,23 +243,23 @@ const views = {
     <h2>${T.stats}</h2><p id="stats"></p>`,
 };
 function paint() {
-  const focus = document.activeElement, id = focus && focus.id, code = $('code') && $('code').value;
+  const focus = document.activeElement, id = focus && focus.id, kept = ['code', 'tunecode'].map(x => [x, $(x) && $(x).value]);
   const draft = focus && focus.dataset.typed !== undefined ? focus.value : null;
   const caret = draft !== null ? [focus.selectionStart, focus.selectionEnd] : null;
   const at = $('panel').scrollTop, page = scrollY;
   if (tab === 'bass' && !S.won) tab = 'bells';
   $('tabs').innerHTML = Object.keys(views).filter(v => v !== 'bass' || S.won).map(v => `<button role="tab" id="tab-${v}" data-act="tab" data-id="${v}" aria-selected="${v === tab}">${T.tabs[v]}</button>`).join('');
-  $('panel').innerHTML = views[tab]();
+  $('panel').innerHTML = trialBar() + views[tab]();
   $('panel').setAttribute('aria-labelledby', 'tab-' + tab);
-  if (code && $('code')) $('code').value = code;
+  kept.forEach(([x, v]) => { if (v && $(x)) $(x).value = v; });
   $('scene').setAttribute('aria-label', T.sceneLabel); $('roll').setAttribute('aria-label', T.rollLabel);
   const effect = (id, sign, g) => {
     const el = $(id), flat = Math.abs(g) < 0.0005;
     el.innerHTML = `<i>${sign}</i>` + (g === null ? '' : `<span class="${flat ? '' : g > 0 ? 'up' : 'down'}">${pct(flat ? 0 : g)}</span>`);
     el.disabled = g === null;
   };
-  if (tab === 'bells') S.bells.forEach((b, i) => { effect('down-' + i, '−', C.tunePreview(S, i, b.k - 1)); effect('up-' + i, '+', C.tunePreview(S, i, b.k + 1)); });
-  if (tab === 'bass') S.basses.forEach((b, i) => { effect('bdown-' + i, '−', C.bassPreview(S, i, b.n - 1)); effect('bup-' + i, '+', C.bassPreview(S, i, b.n + 1)); });
+  if (tab === 'bells') S.bells.forEach((b, i) => { effect('down-' + i, '−', C.tunePreview(S, i, C.nextBeat(S, b.k, -1))); effect('up-' + i, '+', C.tunePreview(S, i, C.nextBeat(S, b.k, 1))); });
+  if (tab === 'bass' && bassPage === 'drop') S.basses.forEach((b, i) => { effect('bdown-' + i, '−', C.bassPreview(S, i, b.n - 1)); effect('bup-' + i, '+', C.bassPreview(S, i, b.n + 1)); });
   document.querySelectorAll('[data-thumb]').forEach(c => { const x = c.getContext('2d'), [w, h] = fit(c, x); if (w) SCENES[c.dataset.thumb].draw(x, w, h, 0); });
   tick();
   // Restore focus and scroll only once every label is filled in: a half-empty list is shorter and would jump.
@@ -243,6 +274,11 @@ function tick() { // cheap text refresh, about 8 times a second
   put('tone', fmt(S.tone)); put('rate', T.perSec(fmt(C.swingMult(S) * income / C.cycle(S))));
   put('swing', T.swing(Math.floor(S.swing), C.swingCap(S), Math.round((C.swingMult(S) - 1) * 100)));
   put('hint', T.hints[S.bells.length < 2 ? 0 : S.bells.length < 3 ? (S.shop.reach ? 2 : 1) : C.foundCount(S) < 4 ? 3 : Math.floor(S.played / 30) % (S.basses.length ? 6 : 5)]);
+  if (S.trial) {
+    const goal = C.trialGoal(S, S.trial), part = Math.log10(1 + S.lap) / Math.log10(1 + goal);
+    put('trialnow', T.trialProgress(fmt(S.lap), fmt(goal))); put('leave', armed === 'leave' ? T.trialLeaveSure : T.trialLeave);
+    if ($('trialbar')) $('trialbar').style.width = Math.min(100, part * 100) + '%';
+  }
   if (tab === 'bells') {
     put('best', T.best(C.reach(S)));
     const m = C.globalMult(S);
@@ -258,19 +294,26 @@ function tick() { // cheap text refresh, about 8 times a second
     const now = { reach: C.reach(S), harmony: C.harmony(S).toFixed(2), tempo: C.cycle(S).toFixed(2) };
     for (const id in C.SHOP) {
       put('shoptext-' + id, T.shop[id][1]({ now: now[id] }));
-      if (C.shopMaxed(S, id)) buy('shop-' + id, T.maxed, '', false);
+      if (C.shopMaxed(S, id)) buy('shop-' + id, S.shop[id] < C.SHOP[id].max ? T.closed : T.maxed, '', false);
       else buy('shop-' + id, fmt(C.shopCost(S, id)), '', S.tone >= C.shopCost(S, id));
     }
+    for (const f of C.FITTINGS) for (const o in f.options) {
+      const e = $('fit-' + o), taken = S.fit[f.id], ok = !taken && S.tone >= C.fitCost(S, f.id);
+      put('fitcost-' + o, taken === o ? T.fitted : fmt(C.fitCost(S, f.id))); if (e.disabled === ok) e.disabled = !ok;
+    }
   } else if (tab === 'intervals') {
+    put('listen-mine', playing === 'mine' ? T.stop : T.listen); put('cleartune', armed === 'tune' ? T.clearSure : T.clear);
     C.SONGS.forEach(x => put('listen-' + x.id, playing === x.id ? T.stop : T.listen));
   } else if (tab === 'foundry') {
     const g = C.meltGain(S);
     put('bronzeNow', fmt(S.bronze)); put('bronzeAll', fmt(S.bronzeEver)); put('bronzeBest', fmt(S.bestMelt)); put('bronzeBonus', `×${fmt(1 + S.bronzeEver * 0.05)}`);
-    buy('melt', armed === 'melt' ? T.sure : g ? T.meltFor(fmt(g)) : T.meltNo(fmt(C.nextBronzeAt(S))), '', g > 0);
+    buy('melt', armed === 'melt' ? T.sure : g ? T.meltFor(fmt(g)) : S.trial === 'cold' ? T.trialCold : T.meltNo(fmt(C.nextBronzeAt(S))), '', g > 0);
     put('next', g ? T.nextAt(fmt(C.nextBronzeAt(S))) : '');
     for (const id in C.PERKS) buy('perk-' + id, fmt(C.PERKS[id].cost), T.bronzeUnit, S.bronze >= C.PERKS[id].cost);
     buy('alloy-0', fmt(C.alloyCost(S)), T.bronzeUnit, S.bronze >= C.alloyCost(S));
     buy('great-0', T.cast, fmt(C.GREAT_BELL_COST), S.tone >= C.GREAT_BELL_COST);
+  } else if (tab === 'bass' && bassPage === 'trials') {
+    C.TRIALS.forEach(t => buy('trial-' + t.id, armed === 'trial' + t.id ? T.trialSure : T.trialStart, '', !S.trial));
   } else if (tab === 'bass') {
     const g = C.dropGain(S);
     put('humNow', fmt(S.hum)); put('humAll', fmt(S.humEver)); put('humDrops', fmt(S.drops)); put('humBonus', `×${fmt(1 + S.humEver * 0.25)}`);
@@ -289,16 +332,35 @@ function tick() { // cheap text refresh, about 8 times a second
 }
 const arm = id => { if (armed === id) { armed = ''; return true; } armed = id; clearTimeout(armedTimer); armedTimer = setTimeout(() => { armed = ''; tick(); }, 4000); tick(); return false; };
 
-function adopt(s) { S = s; hits.clear(); swingNow.length = 0; rebuild(); paint(); save(); }
+function begin() { hits.clear(); swingNow.length = 0; seen.bass = seen.foundry = 0; fx.flash = 3; }
+function dropToasts(g) { toast(T.dropped(fmt(g))); C.DROP_GOALS.filter(m => m.need === S.drops).forEach(m => toast(T.newGoal(T.deep[m.id]))); }
+function adopt(s) { S = s; hush(); record = null; hits.clear(); swingNow.length = 0; rebuild(); paint(); save(); }
 const acts = {
-  use(id) { if (!C.choose(S, id)) toast(T.slotsFull(C.CHOICES)); },
+  use(id) { if (!C.choose(S, id)) toast(T.slotsFull(C.choices(S))); },
+  fit(id) { const [pair, option] = id.split(':'); C.buyFit(S, pair, option); },
+  basspage(id) { bassPage = id; $('panel').scrollTop = 0; },
+  trial(id) {
+    if (!arm('trial' + id)) return;
+    const g = C.startTrial(S, id); if (g < 0) return;
+    begin(); $('panel').scrollTop = 0; if (g) dropToasts(g); toast(T.trialBegun(T.trials[id][0])); save();
+  },
+  leave() { if (!arm('leave')) return; C.leaveTrial(S); toast(T.trialLeft); save(); },
+  record() { if (record) return endRecord(); hush(); record = []; },
+  tower() { S.tune.on = !S.tune.on; if (!S.tune.on && playing === 'tower') hush(); save(); },
+  cleartune() { if (!arm('tune')) return; hush(); S.tune = { notes: [], long: [], on: false }; save(); },
+  copytune() {
+    const e = $('tunecode'); e.value = C.tuneCode(S.tune); e.select();
+    const failed = () => toast(T.copyHand); // some sites do not let a game in a frame use the clipboard
+    try { navigator.clipboard.writeText(e.value).then(() => toast(T.copied), failed); } catch (x) { failed(); }
+  },
+  loadtune() { const t = C.readTune($('tunecode').value); if (!t) return toast(T.badTune); hush(); record = null; S.tune = { ...t, on: S.tune.on }; $('tunecode').value = ''; toast(T.tuneLoaded); save(); },
   page(id) { page = id; $('panel').scrollTop = 0; }, ring(id) { ring(+id); }, listen,
   tab(id) { tab = id; seen[id] = 1; $('panel').scrollTop = 0; },
   amount(id) { pref.amount = id === 'max' ? 'max' : +id; savePref(); },
-  down(id) { C.tune(S, +id, S.bells[id].k - 1); }, up(id) { C.tune(S, +id, S.bells[id].k + 1); },
+  down(id) { C.tune(S, +id, C.nextBeat(S, S.bells[id].k, -1)); }, up(id) { C.tune(S, +id, C.nextBeat(S, S.bells[id].k, 1)); },
   bdown(id) { C.tuneBass(S, +id, S.basses[id].n - 1); }, bup(id) { C.tuneBass(S, +id, S.basses[id].n + 1); },
   blevel(id) { C.buyBassLevel(S, +id); }, string() { C.buyBass(S); },
-  drop() { if (!C.dropGain(S) || !arm('drop')) return; const g = C.drop(S); hits.clear(); swingNow.length = 0; seen.bass = seen.foundry = 0; fx.flash = 3; toast(T.dropped(fmt(g))); C.DROP_GOALS.filter(m => m.need === S.drops).forEach(m => toast(T.newGoal(T.deep[m.id]))); save(); },
+  drop() { if (!C.dropGain(S) || !arm('drop')) return; const g = C.drop(S); begin(); dropToasts(g); save(); },
   level(id) { C.buyLevel(S, +id, pref.amount); }, hang() { C.buyBell(S); }, shop(id) { C.buyShop(S, id); },
   perk(id) { C.buyPerk(S, id); }, alloy() { C.buyAlloy(S); },
   auto(id) { S.auto[id] = !S.auto[id]; },
@@ -356,10 +418,11 @@ document.addEventListener('keydown', e => {
   if (e.target.closest('textarea,input:not([type=range])') || (byTab && e.target.closest('button'))) { rang = false; return; }
   e.preventDefault(); rang = e.code === 'Space'; if (!e.repeat) press();
 });
-// Keys 1 to 8 ring single bells.
+// Number keys ring single bells.
 document.addEventListener('keydown', e => {
-  const n = /^(?:Digit|Numpad)([1-8])$/.exec(e.code);
+  const n = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (!n || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.target.closest('textarea,input:not([type=range])')) return;
+  if (!S.bells[n[1] - 1]) return;
   ring(n[1] - 1); paint();
 });
 // Firefox clicks a focused button when Space is released, so that is cancelled too.
@@ -483,6 +546,8 @@ function advance() {
   if (dt > 60) { C.earn(S, C.offline({ ...S }, dt).gain); S.swing = 0; } else step(dt);
   autoT += dt; slow += dt;
   if (autoT > 0.5) { autoT = 0; const m = S.melts; if (C.automate(S)) rebuild(); if (S.melts !== m) { hits.clear(); swingNow.length = 0; paint(); } }
+  const won = C.finishTrial(S);
+  if (won) { fx.flash = 3; toast(T.trialWon(T.trials[won][0], C.wins(S, won) === 1 ? T.trials[won][2] : '')); rebuild(); paint(); save(); }
   if (slow > 0.12) { slow = 0; tick(); }
   return Math.min(dt, 0.1);
 }

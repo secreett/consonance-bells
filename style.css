@@ -83,6 +83,15 @@ h3 .ratio{white-space:nowrap}.row .state{font-size:14px}
 .keys button{min-height:64px;border:0;border-radius:8px;background:var(--fill);color:#f1eee7;padding:4px 0;line-height:1.1;touch-action:manipulation}
 .keys button:active{background:var(--accent)}
 .keys b{display:block;font:700 24px/1.1 Alegreya,serif;font-variant-numeric:lining-nums}.keys small{font-size:14px}
+.keys.nine{grid-template-columns:repeat(9,minmax(0,1fr))}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.pair button{display:grid;align-content:start;gap:2px;text-align:left;border:2px solid var(--line);border-radius:10px;background:var(--mid);padding:10px 12px;min-height:92px;line-height:1.25}
+.pair b{font-size:18px}.pair span{color:var(--soft);font-size:16px}.pair small{font-size:16px;font-weight:700;color:var(--brass);margin-top:2px}
+.pair button:not(:disabled):hover{border-color:var(--accent)}.pair button:disabled{color:var(--soft)}.pair button:disabled small{color:var(--soft)}
+.pair button.fitted{border-color:var(--brass);color:var(--text)}.pair button.fitted small{color:var(--brass)}
+.trial{border:2px solid var(--accent);gap:6px}.trial .plain{justify-self:start}
+.bar{height:8px;border-radius:4px;background:var(--mid);overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--brass)}
+.mine label{color:var(--soft)}.mine input{width:100%;height:44px;border-radius:8px;border:2px solid var(--line);background:var(--deep);color:var(--text);font:inherit;padding:0 10px}
 .line{grid-column:1/-1;height:44px;display:flex;align-items:flex-end;gap:3px}
 .line i{flex:1 1 0;border-radius:3px;background:var(--line)}.line i.hit{background:var(--brass)}.line i.now{background:var(--text)}
 @media(max-width:800px){
@@ -96,4 +105,4 @@ h3 .ratio{white-space:nowrap}.row .state{font-size:14px}
   #side{display:block}#panel{overflow:visible;padding:12px 12px 80px}
   nav{overflow-x:auto}nav button{padding:0 5px;font-size:14px}#toasts{left:20px;top:84px}
 }
-@media(max-width:420px){.keys{grid-template-columns:repeat(4,minmax(0,1fr))}.bell{grid-template-columns:auto minmax(0,1fr)}.bell .buy{grid-column:1/-1}}
+@media(max-width:420px){.keys,.keys.nine{grid-template-columns:repeat(4,minmax(0,1fr))}.bell{grid-template-columns:auto minmax(0,1fr)}.bell .buy{grid-column:1/-1}}

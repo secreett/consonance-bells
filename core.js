@@ -2,7 +2,6 @@
 (function (root) {
   'use strict';
 
-  const MAX_BELLS = 8;
   const BASE_CYCLE = 6;          // seconds for one full turn at tempo 0
   const GREAT_BELL_COST = 1e25;
   const BRONZE_FROM = 1e7;       // tone rung in one run before the first melt pays
@@ -10,31 +9,31 @@
   // parts: beats that must hang together (times any whole number). fx: what a found interval does while it sounds.
   // With bass, a bass must be strung on the same whole number.
   const INTERVALS = [
-    { id: 'octave', parts: [1, 2], fx: { grand: 1.5 } },
+    { id: 'octave', parts: [1, 2], fx: { grand: 1.3 } },
     { id: 'twelfth', parts: [1, 3], fx: { solo: 2 } },
     { id: 'fifth', parts: [2, 3], fx: { cycle: 0.93 } },
     { id: 'fourth', parts: [3, 4], fx: { window: 1.3 } },
-    { id: 'sixth', parts: [3, 5], fx: { heavy: 1.5 } },
-    { id: 'third', parts: [4, 5], fx: { run: 2 } },
-    { id: 'minorThird', parts: [5, 6], fx: { trio: 1.5 } },
+    { id: 'sixth', parts: [3, 5], fx: { heavy: 1.3 } },
+    { id: 'third', parts: [4, 5], fx: { run: 1.5 } },
+    { id: 'minorThird', parts: [5, 6], fx: { grow3: 1 } },
     { id: 'seventh', parts: [4, 7], fx: { hit: 1.5 } },
     { id: 'tone', parts: [8, 9], fx: { swing: 1 } },
-    { id: 'semitone', parts: [15, 16], fx: { pair: 2 } },
-    { id: 'major', parts: [4, 5, 6], fx: { harmony: 0.2 } },
+    { id: 'semitone', parts: [15, 16], fx: { grow2: 1 } },
+    { id: 'major', parts: [4, 5, 6], fx: { harmony: 0.1 } },
     { id: 'sus', parts: [6, 8, 9], fx: { hold: 1 } },
-    { id: 'minor', parts: [10, 12, 15], fx: { run: 4 } },
+    { id: 'minor', parts: [10, 12, 15], fx: { run: 2.5 } },
     { id: 'dom7', parts: [4, 5, 6, 7], fx: { cycle: 0.85 } },
     { id: 'maj7', parts: [8, 10, 12, 15], fx: { all: 2 } },
     { id: 'series', parts: [1, 2, 3, 4, 5, 6], fx: { grand: 2.5 } },
     { id: 'ninth', parts: [4, 5, 6, 7, 9], fx: { hit: 2.5 } },
-    { id: 'primes', parts: [2, 3, 5, 7, 11, 13], fx: { solo: 10 } },
+    { id: 'primes', parts: [2, 3, 5, 7, 11, 13], fx: { grow1: 4 } },
     { id: 'scale', parts: [8, 9, 10, 11, 12, 13, 14], fx: { harmony: 0.5 } },
     { id: 'ground', parts: [2, 3], bass: true, fx: { all: 2.5 } },
   ];
-  const CHOICES = 5;             // how many found intervals can be in use at once
   const INTERVAL_MULT = 1.05;
-  const NO_BOOST = { grand: 1, solo: 1, pair: 1, trio: 1, heavy: 1, all: 1, cycle: 1, window: 1, hit: 1, run: 1, harmony: 0, swing: 0, hold: 0 };
-  const ADDED = { harmony: 1, swing: 1, hold: 1 };   // these add up, the rest multiply
+  // grow1, grow2, grow3: a strike of one, two or three bells counts as a chord with that many more.
+  const NO_BOOST = { grand: 1, solo: 1, heavy: 1, all: 1, cycle: 1, window: 1, hit: 1, run: 1, harmony: 0, swing: 0, hold: 0, grow1: 0, grow2: 0, grow3: 0 };
+  const ADDED = { harmony: 1, swing: 1, hold: 1, grow1: 1, grow2: 1, grow3: 1 };   // these add up, the rest multiply
 
   // Old melodies in the public domain. notes: beats (times any whole number), long: length of each note.
   const SONGS = [
@@ -54,6 +53,25 @@
     harmony: { base: 150, grow: 5.5, max: 30 },  // chord multiplier
     tempo: { base: 400, grow: 7, max: 15 },      // shorter cycle
   };
+
+  // Workshop fittings: one of each pair, chosen again after every melt.
+  const FITTINGS = [
+    { id: 'clapper', cost: 500, options: { hard: { solo: 2.5 }, soft: { grand: 1.3 } } },
+    { id: 'rope', cost: 5e4, options: { short: { cycle: 0.9 }, long: { hit: 2 } } },
+    { id: 'metal', cost: 1e7, options: { tin: { all: 1.3 }, copper: { run: 2 } } },
+    { id: 'yoke', cost: 1e11, options: { firm: { harmony: 0.1 }, wide: { swing: 1, window: 1.4 } } },
+  ];
+
+  // Trials: a fresh start in the bass with one rule changed, until the lap reaches the goal.
+  // The first win gives a lasting reward of its own, and every win doubles all income.
+  const TRIALS = [
+    { id: 'odd', open: 1, goals: [1e26, 1e37, 1e48] },
+    { id: 'few', open: 2, goals: [1e18, 1e30, 1e43] },
+    { id: 'rims', open: 3, goals: [1e22, 1e34, 1e44] },
+    { id: 'slow', open: 4, goals: [1e30, 1e43, 1e55] },
+    { id: 'silent', open: 6, goals: [1e35, 1e48, 1e60] },
+    { id: 'cold', open: 8, goals: [1e33, 1e40, 3e41] },
+  ];
 
   const PERKS = {
     apprentice: { cost: 1 },
@@ -89,17 +107,22 @@
       v: 1, tone: 0, run: 0, ever: 0, bells: [{ k: 3, lvl: 1 }],
       shop: { reach: 0, harmony: 0, tempo: 0 },
       swing: 0, phase: 0, bronze: 0, bronzeEver: 0, alloy: 0, melts: 0,
-      perks: {}, found: {}, chosen: [], songs: {}, won: false, wonAt: 0, bestMelt: 0, presets: Array(PRESETS).fill(null),
+      perks: {}, found: {}, chosen: [], songs: {}, fit: {}, lastFit: {}, trial: '', trials: {}, tune: { notes: [], long: [], on: false }, won: false, wonAt: 0, bestMelt: 0, presets: Array(PRESETS).fill(null),
       lap: 0, hum: 0, humEver: 0, drops: 0, basses: [], played: 0, time: 0,
       auto: { apprentice: true, foreman: true, smelter: false },
     };
   }
 
   const reach = s => 3 + s.shop.reach + (s.perks.upper ? 8 : 0);
-  const cycle = s => BASE_CYCLE * Math.pow(0.93, s.shop.tempo) * boost(s).cycle;
+  const wins = (s, id) => s.trials[id] || 0;
+  const allWins = s => TRIALS.reduce((n, t) => n + wins(s, t.id), 0);
+  const maxBells = s => (s.trial === 'few' ? 4 : wins(s, 'few') ? 9 : 8);
+  const choices = s => (wins(s, 'odd') ? 6 : 5);   // how many found intervals can be in use at once
+  const cycle = s => BASE_CYCLE * Math.pow(0.93, s.shop.tempo) * boost(s).cycle * (wins(s, 'slow') ? 0.8 : 1) * (s.trial === 'slow' ? 4 : 1);
   const reached = (s, id) => s.bestMelt >= MILESTONES.find(m => m.id === id).need;
   const dropped = (s, id) => s.drops >= DROP_GOALS.find(m => m.id === id).need;
-  const harmony = s => 1.5 + 0.12 * s.shop.harmony + (reached(s, 'harmony') ? 0.25 : 0) + boost(s).harmony;
+  const harmony = s => (s.trial === 'rims' ? 1.5
+    : 1.5 + 0.12 * s.shop.harmony + (reached(s, 'harmony') ? 0.25 : 0) + (wins(s, 'rims') ? 0.5 : 0) + boost(s).harmony);
   const hitWindow = s => (s.perks.steady ? 0.17 : 0.12) * boost(s).window;   // seconds either side of a chord
   const hitMult = s => (reached(s, 'hits') ? 2 : 1) * boost(s).hit;
   const swingCap = s => (s.perks.steady ? 40 : 20);
@@ -109,7 +132,7 @@
   const globalMult = s =>
     Math.pow(INTERVAL_MULT, foundCount(s)) * Math.pow(SONG_MULT, songCount(s)) * boost(s).all * (1 + 0.05 * s.bronzeEver) * Math.pow(2, s.alloy) *
     (reached(s, 'income') ? 1.5 : 1) * (reached(s, 'double') ? 2 : 1) *
-    (dropped(s, 'tenfold') ? 10 : 1) * (1 + 0.25 * s.humEver);
+    (dropped(s, 'tenfold') ? 10 : 1) * (1 + 0.25 * s.humEver) * Math.pow(2, allWins(s));
   const bellValue = (i, lvl) => Math.pow(4, i) * lvl * Math.pow(2, Math.floor(lvl / 25));
 
   // A bass on number n lifts every bell whose beats divide by n: those bells are its overtones.
@@ -124,26 +147,28 @@
     return false;
   }
   // An interval works when it is found, picked by the player and sounding.
-  const active = s => INTERVALS.filter(i => s.found[i.id] && s.chosen.includes(i.id) && sounding(s, i));
+  const active = s => (s.trial === 'silent' ? [] : INTERVALS).filter(i => s.found[i.id] && s.chosen.includes(i.id) && sounding(s, i));
   function choose(s, id) {
     if (s.chosen.includes(id)) s.chosen = s.chosen.filter(x => x !== id);
-    else if (s.found[id] && s.chosen.length < CHOICES) s.chosen = s.chosen.concat(id);
+    else if (s.found[id] && s.chosen.length < choices(s)) s.chosen = s.chosen.concat(id);
     else return false;
     return true;
   }
-  // Everything the working intervals do, in one object. Asked for many times a frame, so the last answer is kept.
+  // Everything the working intervals and the fittings do, in one object. Asked for many times a frame, so the last answer is kept.
   let boostKey = '', boostNow = NO_BOOST;
   function boost(s) {
-    const key = s.bells.map(b => b.k).join() + '|' + s.basses.map(b => b.n).join() + '|' + s.chosen.join() + '|' + Object.keys(s.found).join();
+    const key = s.bells.map(b => b.k).join() + '|' + s.basses.map(b => b.n).join() + '|' + s.chosen.join() + '|' + Object.keys(s.found).join() + '|' + s.trial + '|' + FITTINGS.map(f => s.fit[f.id]).join();
     if (key === boostKey) return boostNow;
     const all = { ...NO_BOOST };
-    for (const i of active(s)) for (const f in i.fx) all[f] = ADDED[f] ? all[f] + i.fx[f] : all[f] * i.fx[f];
+    const add = fx => { for (const f in fx) all[f] = ADDED[f] ? all[f] + fx[f] : all[f] * fx[f]; };
+    for (const i of active(s)) add(i.fx);
+    for (const f of FITTINGS) add(f.options[s.fit[f.id]]);
     boostKey = key;
     return (boostNow = all);
   }
   function discover(s) {
     const got = INTERVALS.filter(i => !s.found[i.id] && sounding(s, i));
-    got.forEach(i => { s.found[i.id] = 1; if (s.chosen.length < CHOICES) choose(s, i.id); });
+    got.forEach(i => { s.found[i.id] = 1; if (s.chosen.length < choices(s)) choose(s, i.id); });
     return got.map(i => i.id);
   }
 
@@ -160,6 +185,15 @@
     const got = SONGS.filter(x => !s.songs[x.id] && songProgress(played, x) === x.notes.length);
     got.forEach(x => { s.songs[x.id] = 1; });
     return got.map(x => x.id);
+  }
+  // The player's own melody: a short list of beats and lengths, shared as plain numbers such as "8.2 10.2 6.4".
+  const TUNE_MAX = 32;
+  const tuneCode = t => t.notes.map((k, i) => k + '.' + t.long[i]).join(' ');
+  function readTune(text) {
+    const parts = String(text).trim().split(/\s+/);
+    if (parts.length > TUNE_MAX || !parts.every(p => /^\d{1,2}(\.\d{1,2})?$/.test(p))) return null;
+    const notes = parts.map(p => +p.split('.')[0]), long = parts.map(p => +(p.split('.')[1] || 2));
+    return notes.every(k => k >= 1 && k <= 40) && long.every(n => n >= 1 && n <= 16) ? { notes, long } : null;
   }
   const songOpen = (s, song) => !!s.songs[song.id] || Math.max(...song.notes) <= reach(s);
 
@@ -181,10 +215,9 @@
     for (const e of list) {
       let sum = 0;
       for (const i of e.who) sum += worth[i];
-      e.pay = sum * Math.pow(h, e.who.length - 1) * m;
-      if (e.who.length === 1) e.pay *= (s.perks.solo ? 5 : 1) * B.solo;
-      if (e.who.length === 2) e.pay *= B.pair;
-      if (e.who.length === 3) e.pay *= B.trio;
+      const n = e.who.length;
+      e.pay = sum * Math.pow(h, n - 1 + (n < 4 ? B['grow' + n] : 0)) * m;
+      if (n === 1) e.pay *= (s.perks.solo ? 5 : 1) * B.solo;
       if (e.at === 0) e.pay *= (s.perks.grand ? 4 : 1) * B.grand;
     }
     return list;
@@ -220,11 +253,17 @@
   const bellCost = s => 15 * Math.pow(14, s.bells.length - 1) * Math.pow(1.35, Math.pow(s.bells.length - 1, 2)) / (reached(s, 'bells') ? 10 : 1);
   const used = (s, k) => s.bells.filter(b => b.k === k).length;
   const room = s => (s.perks.unison ? 2 : 1);
-  function freeBeat(s) {
-    for (let k = 1; k <= reach(s); k++) if (used(s, k) < room(s)) return k;
+  const allowed = (s, k) => k >= 1 && k <= reach(s) && (s.trial !== 'odd' || k % 2 === 1);
+  // The next beat a bell may have, up or down. 0 if there is none.
+  function nextBeat(s, k, way) {
+    for (k += way; k >= 1 && k <= reach(s); k += way) if (allowed(s, k)) return k;
     return 0;
   }
-  function canHang(s) { return s.bells.length < MAX_BELLS && freeBeat(s) > 0; }
+  function freeBeat(s) {
+    for (let k = 1; k <= reach(s); k++) if (allowed(s, k) && used(s, k) < room(s)) return k;
+    return 0;
+  }
+  function canHang(s) { return s.bells.length < maxBells(s) && freeBeat(s) > 0; }
   function buyBell(s) {
     if (!canHang(s) || s.tone < bellCost(s)) return false;
     s.tone -= bellCost(s);
@@ -233,16 +272,24 @@
   }
 
   const shopCost = (s, id) => SHOP[id].base * Math.pow(SHOP[id].grow, s.shop[id]) / (reached(s, 'shop') ? 2 : 1);
-  const shopMaxed = (s, id) => s.shop[id] >= SHOP[id].max;
+  const shopMaxed = (s, id) => s.shop[id] >= SHOP[id].max || (id === 'harmony' && s.trial === 'rims');
   function buyShop(s, id) {
     if (shopMaxed(s, id) || s.tone < shopCost(s, id)) return false;
     s.tone -= shopCost(s, id); s.shop[id]++;
     return true;
   }
 
+  const fitCost = (s, id) => FITTINGS.find(f => f.id === id).cost / (reached(s, 'shop') ? 2 : 1);
+  function buyFit(s, id, option) {
+    const f = FITTINGS.find(x => x.id === id);
+    if (!f || !f.options[option] || s.fit[id] || s.tone < fitCost(s, id)) return false;
+    s.tone -= fitCost(s, id); s.fit = { ...s.fit, [id]: option }; s.lastFit[id] = option;
+    return true;
+  }
+
   // Change a bell's beat. If the beat is taken, the two bells trade places.
   function tune(s, i, k) {
-    if (k < 1 || k > reach(s) || k === s.bells[i].k) return false;
+    if (!allowed(s, k) || k === s.bells[i].k) return false;
     if (used(s, k) >= room(s)) s.bells.find(b => b.k === k).k = s.bells[i].k;
     s.bells[i].k = k;
     return true;
@@ -263,8 +310,8 @@
     if (!s.presets[n]) return false;
     const p = s.presets[n].beats, effects = s.presets[n].effects;
     // Intervals lost in a drop leave their places to the effects in use now.
-    if (effects) s.chosen = [...new Set(effects.filter(id => s.found[id]).concat(s.chosen))].slice(0, CHOICES);
-    const count = {}, take = k => k >= 1 && k <= reach(s) && (count[k] || 0) < room(s) && (count[k] = (count[k] || 0) + 1, true);
+    if (effects) s.chosen = [...new Set(effects.filter(id => s.found[id]).concat(s.chosen))].slice(0, choices(s));
+    const count = {}, take = k => allowed(s, k) && (count[k] || 0) < room(s) && (count[k] = (count[k] || 0) + 1, true);
     const got = s.bells.map((b, i) => (take(p[i]) ? p[i] : 0));
     let all = true;
     s.bells.forEach((b, i) => {
@@ -280,7 +327,7 @@
 
   // --- foundry
   const bronzeSteps = s => (s.run < BRONZE_FROM ? 0 : Math.floor(Math.pow(s.run / BRONZE_FROM, 0.2)));
-  const meltGain = s => bronzeSteps(s) * (dropped(s, 'bronze') ? 3 : 1);
+  const meltGain = s => (s.trial === 'cold' ? 0 : bronzeSteps(s) * (dropped(s, 'bronze') ? 3 : 1) * (wins(s, 'cold') ? 2 : 1));
   const nextBronzeAt = s => BRONZE_FROM * Math.pow(bronzeSteps(s) + 1, 5);
   function melt(s) {
     const g = meltGain(s);
@@ -288,7 +335,7 @@
     s.bronze += g; s.bronzeEver += g; s.melts++;
     s.bestMelt = Math.max(s.bestMelt, g);
     s.tone = reached(s, 'purse') ? 100 : 0; s.run = 0; s.swing = 0; s.phase = 0;
-    s.shop = { reach: 0, harmony: 0, tempo: 0 };
+    s.shop = { reach: 0, harmony: 0, tempo: 0 }; s.fit = {};
     s.bells = [{ k: 3, lvl: 1 }];
     if (s.perks.start) headStart(s);
     return g;
@@ -317,19 +364,43 @@
 
   // --- bass
   const humSteps = s => (s.lap < DROP_FROM ? 0 : Math.floor(Math.pow(s.lap / DROP_FROM, 0.12) * (1 + 1e-12)));
-  const dropGain = s => (s.won ? humSteps(s) * (dropped(s, 'hum') ? 2 : 1) : 0);
+  const dropGain = s => (s.won ? humSteps(s) * (dropped(s, 'hum') ? 2 : 1) * (wins(s, 'silent') ? 2 : 1) : 0);
   const nextHumAt = s => DROP_FROM * Math.pow(humSteps(s) + 1, 1 / 0.12);
   function drop(s) {
     const g = dropGain(s);
     if (!g) return 0;
+    s.drops++; s.hum += g; s.humEver += g; s.trial = '';
+    sink(s);
+    return g;
+  }
+  // Clear everything above the bass.
+  function sink(s) {
     const old = { ...s }, base = fresh();
-    s.drops++; s.hum += g; s.humEver += g;
-    for (const f of ['tone', 'run', 'lap', 'bells', 'shop', 'swing', 'phase', 'bronze', 'bronzeEver', 'alloy', 'perks', 'found', 'chosen', 'bestMelt']) s[f] = base[f];
+    for (const f of ['tone', 'run', 'lap', 'bells', 'shop', 'fit', 'swing', 'phase', 'bronze', 'bronzeEver', 'alloy', 'perks', 'found', 'chosen', 'bestMelt']) s[f] = base[f];
     if (dropped(s, 'memory')) { s.found = old.found; s.chosen = old.chosen; s.bestMelt = old.bestMelt; }
     if (dropped(s, 'tools')) s.perks = old.perks;
     if (reached(s, 'purse')) s.tone = 100;
     if (s.perks.start) headStart(s);
+  }
+
+  // --- trials
+  const trialGoal = (s, id) => TRIALS.find(t => t.id === id).goals[wins(s, id)];   // undefined once all are won
+  const trialOpen = (s, id) => s.won && s.drops >= TRIALS.find(t => t.id === id).open && trialGoal(s, id) !== undefined;
+  // Starting one drops first if a drop would pay, so nothing earned is lost. Returns that hum, or -1 if it cannot start.
+  function startTrial(s, id) {
+    if (s.trial || !trialOpen(s, id)) return -1;
+    const g = dropGain(s);
+    if (g) { s.drops++; s.hum += g; s.humEver += g; }
+    s.trial = id;
+    sink(s);
     return g;
+  }
+  function leaveTrial(s) { s.trial = ''; }
+  function finishTrial(s) {
+    if (!s.trial || !(s.lap >= trialGoal(s, s.trial))) return '';
+    const id = s.trial;
+    s.trials[id] = wins(s, id) + 1; s.trial = '';
+    return id;
   }
   const bassReach = s => (dropped(s, 'range') ? 16 : 12);
   const bassCost = s => BASS_COSTS[s.basses.length];
@@ -375,9 +446,12 @@
         if (levelCost(best, s.bells[best].lvl) > s.tone * share) break;
         buyLevel(s, best, 1); did = true;
       }
-    if (s.perks.foreman && s.auto.foreman)
+    if (s.perks.foreman && s.auto.foreman) {
       for (const id in SHOP)
         if (!shopMaxed(s, id) && shopCost(s, id) <= s.tone * share) did = buyShop(s, id) || did;
+      for (const f of FITTINGS)   // repeats the choice made last time
+        if (s.lastFit[f.id] && fitCost(s, f.id) <= s.tone * share) did = buyFit(s, f.id, s.lastFit[f.id]) || did;
+    }
     if (dropped(s, 'smelter') && s.auto.smelter && meltGain(s) >= Math.max(5, s.bronzeEver * 0.5)) {
       melt(s); did = true;
       while (buyAlloy(s));
@@ -412,6 +486,14 @@
     // Saves from before the bass layer count everything rung so far.
     s.lap = raw.lap === undefined ? s.ever : num(raw.lap, 0, 1e300, 0);
     for (const f of ['hum', 'humEver', 'drops']) s[f] = int(raw[f], 0, 1e15, 0);
+    for (const t of TRIALS) { const n = int(raw.trials && raw.trials[t.id], 0, t.goals.length, 0); if (n) s.trials[t.id] = n; }
+    if (s.won && TRIALS.some(t => t.id === raw.trial && wins(s, t.id) < t.goals.length)) s.trial = raw.trial;
+    for (const f of FITTINGS) for (const o in f.options) {
+      if (raw.fit && raw.fit[f.id] === o) s.fit[f.id] = o;
+      if (raw.lastFit && raw.lastFit[f.id] === o) s.lastFit[f.id] = o;
+    }
+    const mine = raw.tune && Array.isArray(raw.tune.notes) && Array.isArray(raw.tune.long) && readTune(tuneCode(raw.tune));
+    if (mine) s.tune = { ...mine, on: !!raw.tune.on };
     if (Array.isArray(raw.basses)) for (const b of raw.basses.slice(0, BASS_COSTS.length)) {
       const n = int(b && b.n, 1, bassReach(s), 1);
       let free = n;
@@ -425,30 +507,31 @@
       const beats = Array.isArray(p) ? p : p && p.beats;
       if (!Array.isArray(beats) || !beats.length) return null;
       const effects = p.effects;
-      return { beats: beats.slice(0, MAX_BELLS).map(k => int(k, 1, 99, 1)),
-        effects: Array.isArray(effects) ? INTERVALS.filter(i => effects.includes(i.id)).slice(0, CHOICES).map(i => i.id) : null };
+      return { beats: beats.slice(0, 9).map(k => int(k, 1, 99, 1)),
+        effects: Array.isArray(effects) ? INTERVALS.filter(i => effects.includes(i.id)).slice(0, 6).map(i => i.id) : null };
     });
     s.swing = num(raw.swing, 0, swingCap(s), 0);
     s.bells = [];
-    for (const b of raw.bells.slice(0, MAX_BELLS)) {
+    for (const b of raw.bells.slice(0, maxBells(s))) {
       let k = int(b && b.k, 1, reach(s), 1);
-      if (used(s, k) >= room(s)) k = freeBeat(s);
+      if (!allowed(s, k) || used(s, k) >= room(s)) k = freeBeat(s);
       if (k) s.bells.push({ k, lvl: int(b && b.lvl, 1, 1e4, 1) });
     }
     // Saves from before the choice start with intervals that sound right now.
     const found = INTERVALS.filter(i => s.found[i.id]);
     s.chosen = (Array.isArray(raw.chosen) ? found.filter(i => raw.chosen.includes(i.id))
-      : found.filter(i => sounding(s, i)).concat(found.filter(i => !sounding(s, i)))).slice(0, CHOICES).map(i => i.id);
+      : found.filter(i => sounding(s, i)).concat(found.filter(i => !sounding(s, i)))).slice(0, choices(s)).map(i => i.id);
     return s;
   }
 
   const api = {
-    MAX_BELLS, GREAT_BELL_COST, INTERVALS, INTERVAL_MULT, MILESTONES, reached, hitWindow, hitMult, storePreset, loadPreset, matchesPreset,
+    maxBells, choices, FITTINGS, fitCost, buyFit, TRIALS, wins, allWins, trialGoal, trialOpen, startTrial, leaveTrial, finishTrial,
+    TUNE_MAX, tuneCode, readTune, nextBeat, GREAT_BELL_COST, INTERVALS, INTERVAL_MULT, MILESTONES, reached, hitWindow, hitMult, storePreset, loadPreset, matchesPreset,
     DROP_FROM, DROP_GOALS, dropped, bassPower, bassMult, dropGain, nextHumAt, drop, bassReach, bassCost, canString, buyBass,
     bassLevelCost, buyBassLevel, tuneBass, bassPreview, SHOP, PERKS, fresh, clean, reach, cycle, harmony,
     swingCap, swingMult, foundCount, globalMult, bellValue, events, perCycle, perSecond, earn,
     levelQuote, buyLevel, bellCost, canHang, buyBell, shopCost, shopMaxed, buyShop, tune, tunePreview,
-    sounding, active, choose, CHOICES, boost, discover, SONGS, SONG_MULT, songCount, songProgress, learnSongs, songOpen, meltGain, nextBronzeAt, melt, buyPerk, alloyCost, buyAlloy, buyGreatBell,
+    sounding, active, choose, boost, discover, SONGS, SONG_MULT, songCount, songProgress, learnSongs, songOpen, meltGain, nextBronzeAt, melt, buyPerk, alloyCost, buyAlloy, buyGreatBell,
     automate, offline, offlineCap,
   };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
