@@ -107,7 +107,7 @@
       v: 1, tone: 0, run: 0, ever: 0, bells: [{ k: 3, lvl: 1 }],
       shop: { reach: 0, harmony: 0, tempo: 0 },
       swing: 0, phase: 0, bronze: 0, bronzeEver: 0, alloy: 0, melts: 0,
-      perks: {}, found: {}, chosen: [], songs: {}, fit: {}, lastFit: {}, trial: '', trials: {}, tune: { notes: [], long: [], on: false }, won: false, wonAt: 0, bestMelt: 0, presets: Array(PRESETS).fill(null),
+      perks: {}, found: {}, chosen: [], songs: {}, fit: {}, lastFit: {}, trial: '', trials: {}, score: newScore(), won: false, wonAt: 0, bestMelt: 0, presets: Array(PRESETS).fill(null),
       lap: 0, hum: 0, humEver: 0, drops: 0, basses: [], played: 0, time: 0,
       auto: { apprentice: true, foreman: true, smelter: false },
     };
@@ -186,14 +186,45 @@
     got.forEach(x => { s.songs[x.id] = 1; });
     return got.map(x => x.id);
   }
-  // The player's own melody: a short list of beats and lengths, shared as plain numbers such as "8.2 10.2 6.4".
-  const TUNE_MAX = 32;
-  const tuneCode = t => t.notes.map((k, i) => k + '.' + t.long[i]).join(' ');
-  function readTune(text) {
-    const parts = String(text).trim().split(/\s+/);
-    if (parts.length > TUNE_MAX || !parts.every(p => /^\d{1,2}(\.\d{1,2})?$/.test(p))) return null;
+  // --- music: a looping grid the player writes. Each step is a sixteenth note, bit r of a step means row r sounds.
+  // Rows are beats like those of the bells, played divided by oct. Music never changes income.
+  const BAR = 16, MAX_BARS = 16, OCTAVES = [8, 4, 2, 1], MAX_NOTE = 64;
+  const ROWS = { major: [24, 27, 30, 32, 36, 40, 45, 48], five: [24, 27, 30, 36, 40, 48, 54, 60] };
+  function newScore() { return { on: false, rows: ROWS.major.slice(), bpm: 110, oct: 4, steps: Array(BAR * 4).fill(0) }; }
+  const isInt = (x, lo, hi) => Number.isInteger(x) && x >= lo && x <= hi;
+  function goodScore(x) {
+    return !!x && Array.isArray(x.rows) && x.rows.length === 8 && x.rows.every(k => isInt(k, 1, MAX_NOTE)) && isInt(x.bpm, 40, 240) && OCTAVES.includes(x.oct) &&
+      Array.isArray(x.steps) && x.steps.length > 0 && x.steps.length % BAR === 0 && x.steps.length <= BAR * MAX_BARS && x.steps.every(n => isInt(n, 0, 255));
+  }
+  // Eight rows out of any list of beats: low to high, topped up from the major scale.
+  function rowsFrom(list) {
+    const set = [...new Set(list)].slice(0, 8);
+    for (const m of [2, 3, 4]) for (const k of set.slice()) if (set.length < 8 && !set.includes(k * m) && k * m <= MAX_NOTE) set.push(k * m);
+    for (let k = 1; set.length < 8; k++) if (!set.includes(k)) set.push(k);
+    return set.sort((a, b) => a - b);
+  }
+  // A melody (notes and their lengths) laid out on the grid.
+  function songToScore(song) {
+    const rows = rowsFrom(song.notes), total = song.long.reduce((a, b) => a + b, 0), top = Math.max(...song.notes);
+    const steps = Array(BAR * Math.min(MAX_BARS, Math.ceil(total / BAR))).fill(0);
+    let at = 0;
+    song.notes.forEach((k, i) => { const r = rows.indexOf(k); if (r >= 0 && at < steps.length) steps[at] |= 1 << r; at += song.long[i]; });
+    return { rows, bpm: 100, oct: top > 32 ? 4 : top > 16 ? 2 : 1, steps };
+  }
+  // Shared as text: rows / tempo / octave / steps, where a dot is an empty step and two hex digits are the rows that sound.
+  const scoreCode = x => [x.rows.join('.'), x.bpm, x.oct, x.steps.map(n => (n ? n.toString(16).padStart(2, '0') : '.')).join('')].join('/');
+  function readScore(text) {
+    text = String(text).trim();
+    const m = /^([\d.]{15,24})\/(\d{2,3})\/([1248])\/((?:\.|[0-9a-f]{2})+)$/.exec(text);
+    if (m) {
+      const x = { rows: m[1].split('.').map(Number), bpm: +m[2], oct: +m[3], steps: m[4].match(/\.|[0-9a-f]{2}/g).map(t => (t === '.' ? 0 : parseInt(t, 16))) };
+      return goodScore(x) ? x : null;
+    }
+    // Short melody codes such as "8.2 10.2 6.4": beat and length.
+    const parts = text.split(/\s+/);
+    if (parts.length > 64 || !parts.every(p => /^\d{1,2}(\.\d{1,2})?$/.test(p))) return null;
     const notes = parts.map(p => +p.split('.')[0]), long = parts.map(p => +(p.split('.')[1] || 2));
-    return notes.every(k => k >= 1 && k <= 40) && long.every(n => n >= 1 && n <= 16) ? { notes, long } : null;
+    return notes.every(k => isInt(k, 1, 40)) && long.every(n => isInt(n, 1, 16)) ? songToScore({ notes, long }) : null;
   }
   const songOpen = (s, song) => !!s.songs[song.id] || Math.max(...song.notes) <= reach(s);
 
@@ -492,8 +523,11 @@
       if (raw.fit && raw.fit[f.id] === o) s.fit[f.id] = o;
       if (raw.lastFit && raw.lastFit[f.id] === o) s.lastFit[f.id] = o;
     }
-    const mine = raw.tune && Array.isArray(raw.tune.notes) && Array.isArray(raw.tune.long) && readTune(tuneCode(raw.tune));
-    if (mine) s.tune = { ...mine, on: !!raw.tune.on };
+    if (goodScore(raw.score)) s.score = { on: !!raw.score.on, rows: raw.score.rows.slice(), bpm: raw.score.bpm, oct: raw.score.oct, steps: raw.score.steps.slice() };
+    else if (raw.tune && Array.isArray(raw.tune.notes) && Array.isArray(raw.tune.long)) { // a melody recorded before the grid existed
+      const x = readScore(raw.tune.notes.map((k, i) => k + '.' + raw.tune.long[i]).join(' '));
+      if (x) s.score = { on: false, ...x };
+    }
     if (Array.isArray(raw.basses)) for (const b of raw.basses.slice(0, BASS_COSTS.length)) {
       const n = int(b && b.n, 1, bassReach(s), 1);
       let free = n;
@@ -526,7 +560,7 @@
 
   const api = {
     maxBells, choices, FITTINGS, fitCost, buyFit, TRIALS, wins, allWins, trialGoal, trialOpen, startTrial, leaveTrial, finishTrial,
-    TUNE_MAX, tuneCode, readTune, nextBeat, GREAT_BELL_COST, INTERVALS, INTERVAL_MULT, MILESTONES, reached, hitWindow, hitMult, storePreset, loadPreset, matchesPreset,
+    BAR, MAX_BARS, OCTAVES, MAX_NOTE, ROWS, rowsFrom, songToScore, scoreCode, readScore, nextBeat, GREAT_BELL_COST, INTERVALS, INTERVAL_MULT, MILESTONES, reached, hitWindow, hitMult, storePreset, loadPreset, matchesPreset,
     DROP_FROM, DROP_GOALS, dropped, bassPower, bassMult, dropGain, nextHumAt, drop, bassReach, bassCost, canString, buyBass,
     bassLevelCost, buyBassLevel, tuneBass, bassPreview, SHOP, PERKS, fresh, clean, reach, cycle, harmony,
     swingCap, swingMult, foundCount, globalMult, bellValue, events, perCycle, perSecond, earn,

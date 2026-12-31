@@ -47,13 +47,13 @@ function wake() {
   } catch (e) { ac = null; }
   if (ac && ac.state === 'suspended') ac.resume().catch(() => {});
 }
-function chime(k, loud = 1) {
-  if (!ac || ac.state !== 'running' || !pref.vol || document.hidden || voices > 36) return;
-  const t = ac.currentTime, f = 98 * k, long = 2.6 / Math.sqrt(k) + 0.25;
+function chime(k, delay = 0, most = 36) {
+  if (!ac || ac.state !== 'running' || !pref.vol || document.hidden || voices > most) return;
+  const t = ac.currentTime + delay, f = 98 * k, long = 2.6 / Math.sqrt(k) + 0.25;
   [[1, 0.22], [2.4, 0.07], [0.5, 0.06]].forEach(([r, v], n) => {
     const o = ac.createOscillator(), g = ac.createGain(), len = n === 1 ? long * 0.4 : long;
     o.frequency.value = f * r;
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(loud * v / (1 + k * 0.09), t + 0.004);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v / (1 + k * 0.09), t + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, t + len);
     o.connect(g); g.connect(out); voices++; o.onended = () => voices--; o.start(t); o.stop(t + len);
   });
@@ -61,7 +61,7 @@ function chime(k, loud = 1) {
 
 // Basses hum at the start of every cycle, three octaves below a bell with the same number.
 function drone(n, i) {
-  if (performance.now() < quiet || !ac || ac.state !== 'running' || !pref.vol || document.hidden) return;
+  if (S.score.on || performance.now() < quiet || !ac || ac.state !== 'running' || !pref.vol || document.hidden) return;
   const t = ac.currentTime, len = Math.min(5, C.cycle(S) * 1.1), f = 98 * n / 8;
   [1, 2, 3, 4, 6].forEach((h, j) => {
     if (f * h < 30) return;
@@ -80,9 +80,9 @@ let turn = 0, hitThisTurn = false;
 
 function strike(e) {
   C.earn(S, e.pay * C.swingMult(S));
-  if (e.at === 0 && S.tune.on && S.tune.notes.length && !playing && !record && performance.now() >= quiet) play('tower', S.tune);
-  const loud = performance.now() < quiet ? 0 : playing === 'tower' ? 0.25 : 1; // the tower plays softly under its own melody
-  for (const i of e.who) { if (loud) chime(S.bells[i].k, loud); fx.glow[i] = 1; }
+  if (S.score.on) return; // the bells show and play the player's music, income goes on as usual
+  const loud = performance.now() >= quiet;
+  for (const i of e.who) { if (loud) chime(S.bells[i].k); fx.glow[i] = 1; }
   fx.ring.push({ who: e.who.slice(), age: 0 });
   if (e.who.length > 1) fx.text.push({ i: e.who[e.who.length - 1], s: '+' + fmt(e.pay * C.swingMult(S)), age: 0 });
   if (e.at === 0 && S.bells.length > 1) fx.flash = 1;
@@ -117,6 +117,7 @@ function step(dt) {
 // Press in time: the nearest chord within the window counts, once per cycle.
 function press() {
   wake();
+  if (S.score.on) { pause(); return tick(); }
   const need = S.bells.length > 1 ? 2 : 1, len = C.cycle(S), win = C.hitWindow(S);
   let best = null, gap = Infinity;
   for (const e of list) if (e.who.length >= need) for (const lap of [-1, 0, 1]) {
@@ -139,31 +140,58 @@ function ring(i) {
   const b = S.bells[i]; if (!b) return;
   wake(); hush(); quiet = performance.now() + 2500;
   chime(b.k); fx.glow[i] = 1.6; fx.ring.push({ who: [i], age: 0 });
-  if (record) { record.push({ k: b.k, t: performance.now() }); if (record.length >= C.TUNE_MAX) endRecord(); }
   played = played.concat(b.k).slice(-32);
   const got = C.learnSongs(S, played);
   if (got.length) { got.forEach(id => toast(T.songToast(T.songs[id][0], C.SONG_MULT))); rebuild(); save(); }
 }
-let playing = '', timers = [], record = null; // what sounds now ('tower' is the player's melody on the grand chord), and notes being recorded
-function endRecord() {
-  const r = record; record = null;
-  if (!r || !r.length) return;
-  const long = r.map((n, i) => (r[i + 1] ? Math.min(16, Math.max(1, Math.round((r[i + 1].t - n.t) / 150))) : 4));
-  S.tune = { notes: r.map(n => n.k), long, on: S.tune.on }; quiet = 0; save();
-}
+let playing = '', timers = [];
 function hush() { timers.forEach(clearTimeout); timers = []; if (playing) mark(playing, -1); playing = ''; quiet = 0; }
-function mark(id, n) { const line = $('line-' + (id === 'tower' ? 'mine' : id)); if (line) [...line.children].forEach((e, j) => e.classList.toggle('now', j === n)); }
+function mark(id, n) { const line = $('line-' + id); if (line) [...line.children].forEach((e, j) => e.classList.toggle('now', j === n)); }
 function listen(id) {
   const again = playing === id; hush(); if (again) return;
-  const song = id === 'mine' ? S.tune : C.SONGS.find(x => x.id === id);
-  if (song && song.notes.length) quiet = performance.now() + play(id, song);
-}
-function play(id, song) {
-  let at = id === 'tower' ? 0 : 250; // a moment for the sound to wake up
+  const song = C.SONGS.find(x => x.id === id); let at = 250; // a moment for the sound to wake up
   playing = id;
-  song.notes.forEach((k, n) => { timers.push(setTimeout(() => { chime(k); mark(id, n); S.bells.forEach((b, i) => { if (b.k === k) fx.glow[i] = 1.6; }); }, at)); at += song.long[n] * 150; });
-  timers.push(setTimeout(() => { hush(); tick(); }, at));
-  return at;
+  song.notes.forEach((k, n) => { timers.push(setTimeout(() => { chime(k); mark(id, n); }, at)); at += song.long[n] * 150; });
+  timers.push(setTimeout(() => { hush(); tick(); }, at)); quiet = performance.now() + at;
+}
+
+// --- music: the grid on the timeline. Time is counted in steps from the start of the loop.
+let bar = 0, follow = true, recording = false, clip = null, undo = [], stroke = null;
+let held = -1, begun = 0, next = 0, skip = null; // paused at this step (-1: playing), when step 0 was, next step to sound, a note just played by hand
+const stepMs = () => 15000 / S.score.bpm;
+const spot = () => (held >= 0 ? held : (performance.now() - begun) / stepMs());
+const bars = () => S.score.steps.length / C.BAR;
+const viewBar = () => (follow && held < 0 ? Math.floor(spot() / C.BAR) % bars() : Math.min(bar, bars() - 1));
+function seek(at) { held = held >= 0 ? at : -1; begun = performance.now() - at * stepMs(); next = Math.ceil(at); skip = null; }
+function pause() { if (held >= 0) { const at = held; held = -1; seek(at); } else { held = spot() % S.score.steps.length; recording = false; } if (tab === 'intervals' && page === 'music') paint(); }
+function light(r) { // show a note on the bell with the same beat, or on the bell in that place
+  const same = S.bells.findIndex(b => b.k === S.score.rows[r]), i = same >= 0 ? same : r % S.bells.length;
+  fx.glow[i] = 1.4; fx.ring.push({ who: [i], age: 0 });
+}
+function sound(r, delay) { chime(S.score.rows[r] / S.score.oct, delay, 90); light(r); }
+function runMusic() {
+  if (!S.score.on || held >= 0) return;
+  const now = performance.now(), ms = stepMs(), steps = S.score.steps;
+  if ((now - begun) / ms > next + 8) next = Math.ceil((now - begun) / ms); // the tab was asleep
+  for (; begun + next * ms < now + 80; next++) {
+    if (now < quiet) continue;
+    for (let r = 0; r < 8; r++) if (steps[next % steps.length] >> r & 1 && !(skip && skip.at === next && skip.r === r)) sound(r, Math.max(0, (begun + next * ms - now) / 1000));
+  }
+}
+function remember() { const { on, ...x } = S.score; undo.push(JSON.stringify(x)); undo = undo.slice(-30); }
+function setScore(x) { remember(); hush(); Object.assign(S.score, x); bar = 0; follow = true; seek(0); save(); }
+function tap(r) { // a row played by hand, written down while recording
+  wake(); hush(); sound(r, 0);
+  if (!recording || held >= 0) return;
+  const at = Math.round(spot()), n = at % S.score.steps.length;
+  S.score.steps[n] |= 1 << r; if (at >= next) skip = { at, r };
+}
+const musicKeys = () => S.score.on && tab === 'intervals' && page === 'music';
+const chord = (...rows) => rows.reduce((n, r) => n | 1 << r, 0);
+function example() { // broken chords in a common progression
+  const steps = [];
+  for (const [a, b, c] of [[0, 2, 4], [2, 5, 7], [3, 5, 7], [1, 4, 6]]) [chord(a, b, c), 0, chord(b), chord(c), 0, chord(b), chord(a), 0, chord(a, c), 0, chord(b), 0, chord(c), chord(b), chord(a), 0].forEach(n => steps.push(n));
+  return { rows: C.ROWS.major.slice(), bpm: 110, oct: 4, steps };
 }
 
 // --- panels
@@ -186,17 +214,28 @@ function intervalsView() {
   }).join('');
 }
 const barsOf = (x, done) => { const lo = Math.min(...x.notes), hi = Math.max(...x.notes); return x.notes.map((k, j) => `<i class="${j < done ? 'hit' : ''}" style="height:${Math.round(25 + (hi > lo ? 75 * Math.log(k / lo) / Math.log(hi / lo) : 40))}%;flex-grow:${x.long[j]}"></i>`).join(''); };
-function mineView() {
-  const t = record ? { notes: record.map(n => n.k), long: record.map(() => 2) } : S.tune, has = t.notes.length > 0;
-  return `<div class="hero mine"><h2>${T.mine}</h2><p>${T.mineSub}</p>${has ? `<div class="line" id="line-mine" role="img" aria-label="${T.songLine}">${barsOf(t, record ? 99 : 0)}</div>` : `<p>${T.mineEmpty}</p>`}
-    <div class="set"><button class="plain" data-act="record" id="record" aria-pressed="${!!record}">${record ? T.recording(record.length) : T.record}</button>${has && !record ? `<button class="plain" data-act="listen" data-id="mine" id="listen-mine"></button><button class="plain" data-act="tower" id="tower-on" aria-pressed="${S.tune.on}">${T.tower}: ${S.tune.on ? T.on : T.off}</button><button class="plain" data-act="cleartune" id="cleartune"></button>` : ''}</div>
-    <label for="tunecode">${T.tuneCode}</label><input id="tunecode" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="8.2 10.2 9.2 6.4">
-    <div class="set">${has && !record ? `<button class="plain" data-act="copytune" id="copytune">${T.copy}</button>` : ''}<button class="plain" data-act="loadtune" id="loadtune">${T.loadTune}</button></div></div>`;
+function musicView() {
+  const x = S.score, n = bars(), now = viewBar(), learned = C.SONGS.filter(s => S.songs[s.id]);
+  const btn = (act, label, id = '', on = null, off = false) => `<button class="plain" data-act="${act}" data-id="${id}" id="${act}${id === '' ? '' : '-' + id}" ${on === null ? '' : `aria-pressed="${on}"`} ${off ? 'disabled' : ''}>${label}</button>`;
+  if (!x.on) return `<p>${T.musicSub}</p><div class="hero"><button class="buy wide" data-act="music" id="musicstart">${T.musicOn}</button></div>`;
+  return `<p>${T.musicSub}</p>
+    <div class="hero mine"><div class="set">${btn('mplay', held >= 0 ? T.play : T.pause)}${btn('mrec', recording ? T.recordOn : T.record, '', recording)}${btn('mundo', T.undo, '', null, !undo.length)}</div>
+      <h3>${T.pads}</h3><div class="keys">${x.rows.map((k, r) => `<button data-act="mtap" data-id="${r}" id="mtap-${r}" aria-label="${T.padLabel(r + 1, k)}"><b>${k}</b><small>${r + 1}</small></button>`).join('')}</div><p>${T.padsSub}</p></div>
+    <div class="hero mine"><h3>${T.barsTitle(n)}</h3><div class="barset">${Array.from({ length: n }, (_, i) => btn('mbar', i + 1, i, !follow && i === now)).join('')}</div>
+      <div class="set">${btn('mfollow', T.follow, '', follow)}${btn('mbars', T.barAdd, 1, null, n >= C.MAX_BARS)}${btn('mbars', T.barCut, -1, null, n < 2)}</div>
+      <div class="set">${btn('mcopy', T.barCopy)}${btn('mpaste', T.barPaste, '', null, !clip)}${btn('mclear', T.barClear)}${btn('mclearall', T.clearAll)}</div></div>
+    <div class="hero mine"><h3><label for="bpm" id="bpmnow"></label></h3><input type="range" id="bpm" min="40" max="240" step="1" value="${x.bpm}">
+      <h3>${T.pitch}</h3><div class="set">${C.OCTAVES.map((o, i) => btn('moct', T.pitches[i], o, x.oct === o)).join('')}</div>
+      <h3>${T.rowsTitle}</h3><p>${T.rowsSub(C.MAX_NOTE)}</p><div class="rows">${x.rows.map((k, r) => `<input data-row="${r}" data-typed id="row-${r}" type="text" inputmode="numeric" maxlength="2" autocomplete="off" value="${k}" aria-label="${T.rowLabel(r + 1)}">`).join('')}</div>
+      <div class="set">${btn('mrows', T.rowsMajor, 'major')}${btn('mrows', T.rowsFive, 'five')}${btn('mrows', T.rowsBells, 'bells')}</div></div>
+    <div class="hero mine"><h3>${T.ready}</h3><p>${T.readySub}</p><div class="set">${btn('mexample', T.example)}${learned.map(s => btn('msong', T.songs[s.id][0], s.id)).join('')}</div>
+      <h3><label for="musiccode">${T.musicCode}</label></h3><input id="musiccode" type="text" maxlength="700" autocomplete="off" spellcheck="false">
+      <div class="set">${btn('mcode', T.copy)}${btn('mload', T.loadTune)}</div></div>`;
 }
 function songsView() {
   const n = C.songCount(S), open = C.SONGS.filter(x => C.songOpen(S, x)), rest = C.SONGS.length - open.length;
   return `<p>${T.songsTop(n, C.SONGS.length, Math.pow(C.SONG_MULT, n).toFixed(2))}</p>
-    <div class="hero"><h2>${T.keys}</h2><p>${T.keysSub}</p><div class="keys ${S.bells.length > 8 ? 'nine' : ''}">${S.bells.map((b, i) => `<button data-act="ring" data-id="${i}" id="ring-${i}" aria-label="${T.keyLabel(i + 1, b.k)}"><b>${b.k}</b><small>${i + 1}</small></button>`).join('')}</div></div>` + mineView() +
+    <div class="hero"><h2>${T.keys}</h2><p>${T.keysSub}</p><div class="keys ${S.bells.length > 8 ? 'nine' : ''}">${S.bells.map((b, i) => `<button data-act="ring" data-id="${i}" id="ring-${i}" aria-label="${T.keyLabel(i + 1, b.k)}"><b>${b.k}</b><small>${i + 1}</small></button>`).join('')}</div></div>` +
     open.map(x => {
       const own = S.songs[x.id], [name, by, clue] = T.songs[x.id], set = [...new Set(x.notes)], lo = Math.min(...set), hi = Math.max(...set), done = C.songProgress(played, x);
       const bars = barsOf(x, done);
@@ -227,7 +266,7 @@ const views = {
     (S.bells.length < C.maxBells(S) ? `<div class="row"><div><h3>${T.hang}</h3><p id="hangsub"></p></div>${buyBtn('hang', 0)}</div>` : `<p>${T.full(C.maxBells(S))}</p>`),
   shop: () => Object.keys(C.SHOP).map(id => `<div class="row"><div><h3>${T.shop[id][0]}</h3><p id="shoptext-${id}"></p></div>${buyBtn('shop', id)}</div>`).join('') +
     `<h2>${T.fittings}</h2><p>${T.fittingsSub}</p>` + C.FITTINGS.map(f => `<div class="pair" role="group" aria-label="${T.pairs[f.id]}">${Object.keys(f.options).map(o => `<button class="${S.fit[f.id] === o ? 'fitted' : ''}" data-act="fit" data-id="${f.id}:${o}" id="fit-${o}" aria-pressed="${S.fit[f.id] === o}"><b>${T.fits[o][0]}</b><span>${T.fits[o][1]}</span><small id="fitcost-${o}"></small></button>`).join('')}</div>`).join(''),
-  intervals: () => `<div class="set">${['list', 'songs'].map(p => `<button class="plain" data-act="page" data-id="${p}" id="page-${p}" aria-pressed="${page === p}">${T.pages[p]}</button>`).join('')}</div>` + (page === 'songs' ? songsView() : intervalsView()),
+  intervals: () => `<div class="set">${['list', 'songs', 'music'].map(p => `<button class="plain" data-act="page" data-id="${p}" id="page-${p}" aria-pressed="${page === p}">${T.pages[p]}</button>`).join('')}</div>` + (page === 'songs' ? songsView() : page === 'music' ? musicView() : intervalsView()),
   foundry: () => `<div class="hero"><h2>${T.foundry}</h2><p>${T.foundrySub}</p>${counters({ bronzeNow: T.bronzeNow, bronzeAll: T.bronzeAll, bronzeBest: T.bronzeBest, bronzeBonus: T.bronzeBonus })}<button class="buy wide" id="melt" data-act="melt"></button><p id="next"></p></div>
     <div class="hero goals"><h2>${T.milestones}</h2><p>${T.milestonesSub}</p>${goals(C.MILESTONES, S.bestMelt, T.goals, T.need)}</div>` +
     Object.keys(C.PERKS).map(id => { const own = S.perks[id]; return `<div class="row ${own ? 'done' : ''}"><div><h3>${T.perks[id][0]}</h3><p>${T.perks[id][1]}</p></div>${own ? (id in S.auto ? `<button class="plain" data-act="auto" data-id="${id}" aria-pressed="${S.auto[id]}">${S.auto[id] ? T.on : T.off}</button>` : `<span>${T.bought}</span>`) : buyBtn('perk', id)}</div>`; }).join('') +
@@ -243,7 +282,7 @@ const views = {
     <h2>${T.stats}</h2><p id="stats"></p>`,
 };
 function paint() {
-  const focus = document.activeElement, id = focus && focus.id, kept = ['code', 'tunecode'].map(x => [x, $(x) && $(x).value]);
+  const focus = document.activeElement, id = focus && focus.id, kept = ['code', 'musiccode'].map(x => [x, $(x) && $(x).value]);
   const draft = focus && focus.dataset.typed !== undefined ? focus.value : null;
   const caret = draft !== null ? [focus.selectionStart, focus.selectionEnd] : null;
   const at = $('panel').scrollTop, page = scrollY;
@@ -251,8 +290,10 @@ function paint() {
   $('tabs').innerHTML = Object.keys(views).filter(v => v !== 'bass' || S.won).map(v => `<button role="tab" id="tab-${v}" data-act="tab" data-id="${v}" aria-selected="${v === tab}">${T.tabs[v]}</button>`).join('');
   $('panel').innerHTML = trialBar() + views[tab]();
   $('panel').setAttribute('aria-labelledby', 'tab-' + tab);
+  $('tower').classList.toggle('music', S.score.on);
+  $('music').textContent = S.score.on ? T.musicOff : T.musicOn; $('music').setAttribute('aria-pressed', S.score.on);
   kept.forEach(([x, v]) => { if (v && $(x)) $(x).value = v; });
-  $('scene').setAttribute('aria-label', T.sceneLabel); $('roll').setAttribute('aria-label', T.rollLabel);
+  $('scene').setAttribute('aria-label', T.sceneLabel); $('roll').setAttribute('aria-label', S.score.on ? T.gridLabel : T.rollLabel);
   const effect = (id, sign, g) => {
     const el = $(id), flat = Math.abs(g) < 0.0005;
     el.innerHTML = `<i>${sign}</i>` + (g === null ? '' : `<span class="${flat ? '' : g > 0 ? 'up' : 'down'}">${pct(flat ? 0 : g)}</span>`);
@@ -273,7 +314,7 @@ const buy = (id, label, cost, ok) => { const e = $(id); if (!e) return; put(id, 
 function tick() { // cheap text refresh, about 8 times a second
   put('tone', fmt(S.tone)); put('rate', T.perSec(fmt(C.swingMult(S) * income / C.cycle(S))));
   put('swing', T.swing(Math.floor(S.swing), C.swingCap(S), Math.round((C.swingMult(S) - 1) * 100)));
-  put('hint', T.hints[S.bells.length < 2 ? 0 : S.bells.length < 3 ? (S.shop.reach ? 2 : 1) : C.foundCount(S) < 4 ? 3 : Math.floor(S.played / 30) % (S.basses.length ? 6 : 5)]);
+  put('hint', S.score.on ? T.musicHint : T.hints[S.bells.length < 2 ? 0 : S.bells.length < 3 ? (S.shop.reach ? 2 : 1) : C.foundCount(S) < 4 ? 3 : Math.floor(S.played / 30) % (S.basses.length ? 6 : 5)]);
   if (S.trial) {
     const goal = C.trialGoal(S, S.trial), part = Math.log10(1 + S.lap) / Math.log10(1 + goal);
     put('trialnow', T.trialProgress(fmt(S.lap), fmt(goal))); put('leave', armed === 'leave' ? T.trialLeaveSure : T.trialLeave);
@@ -302,7 +343,7 @@ function tick() { // cheap text refresh, about 8 times a second
       put('fitcost-' + o, taken === o ? T.fitted : fmt(C.fitCost(S, f.id))); if (e.disabled === ok) e.disabled = !ok;
     }
   } else if (tab === 'intervals') {
-    put('listen-mine', playing === 'mine' ? T.stop : T.listen); put('cleartune', armed === 'tune' ? T.clearSure : T.clear);
+    put('bpmnow', T.tempo(S.score.bpm));
     C.SONGS.forEach(x => put('listen-' + x.id, playing === x.id ? T.stop : T.listen));
   } else if (tab === 'foundry') {
     const g = C.meltGain(S);
@@ -332,9 +373,10 @@ function tick() { // cheap text refresh, about 8 times a second
 }
 const arm = id => { if (armed === id) { armed = ''; return true; } armed = id; clearTimeout(armedTimer); armedTimer = setTimeout(() => { armed = ''; tick(); }, 4000); tick(); return false; };
 
+function fillBar(from) { const b = viewBar(); remember(); from.forEach((n, i) => { S.score.steps[b * C.BAR + i] = n; }); bar = b; follow = false; save(); }
 function begin() { hits.clear(); swingNow.length = 0; seen.bass = seen.foundry = 0; fx.flash = 3; }
 function dropToasts(g) { toast(T.dropped(fmt(g))); C.DROP_GOALS.filter(m => m.need === S.drops).forEach(m => toast(T.newGoal(T.deep[m.id]))); }
-function adopt(s) { S = s; hush(); record = null; hits.clear(); swingNow.length = 0; rebuild(); paint(); save(); }
+function adopt(s) { S = s; hush(); recording = false; undo = []; held = -1; seek(0); hits.clear(); swingNow.length = 0; rebuild(); paint(); save(); }
 const acts = {
   use(id) { if (!C.choose(S, id)) toast(T.slotsFull(C.choices(S))); },
   fit(id) { const [pair, option] = id.split(':'); C.buyFit(S, pair, option); },
@@ -345,15 +387,32 @@ const acts = {
     begin(); $('panel').scrollTop = 0; if (g) dropToasts(g); toast(T.trialBegun(T.trials[id][0])); save();
   },
   leave() { if (!arm('leave')) return; C.leaveTrial(S); toast(T.trialLeft); save(); },
-  record() { if (record) return endRecord(); hush(); record = []; },
-  tower() { S.tune.on = !S.tune.on; if (!S.tune.on && playing === 'tower') hush(); save(); },
-  cleartune() { if (!arm('tune')) return; hush(); S.tune = { notes: [], long: [], on: false }; save(); },
-  copytune() {
-    const e = $('tunecode'); e.value = C.tuneCode(S.tune); e.select();
+  music() {
+    S.score.on = !S.score.on; hush(); recording = false; held = -1; seek(0); swingNow.length = 0;
+    if (S.score.on) { tab = 'intervals'; page = 'music'; $('panel').scrollTop = 0; } save();
+  },
+  mplay() { pause(); },
+  mrec() { recording = !recording; if (recording) { remember(); follow = true; if (held >= 0) pause(); } else save(); },
+  mtap(id) { tap(+id); },
+  mundo() { const x = parse(undo.pop()); if (x) { const at = spot() % x.steps.length; Object.assign(S.score, x); seek(at); save(); } },
+  mbar(id) { bar = +id; follow = false; }, mfollow() { bar = viewBar(); follow = !follow; },
+  mbars(id) {
+    const at = spot() % S.score.steps.length; remember();
+    S.score.steps = +id > 0 ? S.score.steps.concat(Array(C.BAR).fill(0)).slice(0, C.BAR * C.MAX_BARS) : S.score.steps.slice(0, Math.max(C.BAR, S.score.steps.length - C.BAR));
+    if (+id > 0) { bar = bars() - 1; follow = false; } seek(at % S.score.steps.length); save();
+  },
+  mcopy() { const b = viewBar(); clip = S.score.steps.slice(b * C.BAR, (b + 1) * C.BAR); bar = b; follow = false; toast(T.barCopied(b + 1)); },
+  mpaste() { if (clip) fillBar(clip); }, mclear() { fillBar(Array(C.BAR).fill(0)); },
+  mclearall() { remember(); S.score.steps.fill(0); save(); },
+  moct(id) { remember(); S.score.oct = +id; save(); },
+  mrows(id) { remember(); S.score.rows = id === 'bells' ? C.rowsFrom(S.bells.map(b => b.k)) : C.ROWS[id].slice(); save(); },
+  mexample() { setScore(example()); }, msong(id) { setScore(C.songToScore(C.SONGS.find(x => x.id === id))); },
+  mcode() {
+    const e = $('musiccode'); e.value = C.scoreCode(S.score); e.select();
     const failed = () => toast(T.copyHand); // some sites do not let a game in a frame use the clipboard
     try { navigator.clipboard.writeText(e.value).then(() => toast(T.copied), failed); } catch (x) { failed(); }
   },
-  loadtune() { const t = C.readTune($('tunecode').value); if (!t) return toast(T.badTune); hush(); record = null; S.tune = { ...t, on: S.tune.on }; $('tunecode').value = ''; toast(T.tuneLoaded); save(); },
+  mload() { const x = C.readScore($('musiccode').value); if (!x) return toast(T.badTune); $('musiccode').value = ''; setScore(x); toast(T.tuneLoaded); },
   page(id) { page = id; $('panel').scrollTop = 0; }, ring(id) { ring(+id); }, listen,
   tab(id) { tab = id; seen[id] = 1; $('panel').scrollTop = 0; },
   amount(id) { pref.amount = id === 'max' ? 'max' : +id; savePref(); },
@@ -386,12 +445,18 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
   wake(); acts[b.dataset.act](b.dataset.id); rebuild(); paint();
 });
-document.addEventListener('input', e => { if (e.target.id === 'vol') { pref.vol = +e.target.value; if (out) out.gain.value = pref.vol; savePref(); } });
+document.addEventListener('input', e => {
+  if (e.target.id === 'bpm') { const at = spot(); S.score.bpm = +e.target.value; seek(at); put('bpmnow', T.tempo(S.score.bpm)); }
+  if (e.target.id === 'vol') { pref.vol = +e.target.value; if (out) out.gain.value = pref.vol; savePref(); } });
 // Beats can be typed: Enter or leaving the field applies, Escape cancels.
 document.addEventListener('focusin', e => { if (e.target.dataset.typed !== undefined) e.target.select(); });
 document.addEventListener('change', async e => {
   const el = e.target;
-  if (el.dataset.typed !== undefined) {
+  if (el.id === 'bpm') save();
+  if (el.dataset.row !== undefined) {
+    const k = parseInt(el.value, 10); if (k > 0) { remember(); S.score.rows[+el.dataset.row] = Math.min(k, C.MAX_NOTE); save(); }
+    el.value = S.score.rows[+el.dataset.row]; setTimeout(paint);
+  } else if (el.dataset.typed !== undefined) {
     const k = parseInt(el.value, 10), bass = el.dataset.bbeat, i = +(bass || el.dataset.beat);
     if (k > 0) { if (bass) C.tuneBass(S, i, Math.min(k, C.bassReach(S))); else C.tune(S, i, Math.min(k, C.reach(S))); }
     el.value = bass ? S.basses[i].n : S.bells[i].k; rebuild();
@@ -422,6 +487,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('keydown', e => {
   const n = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (!n || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.target.closest('textarea,input:not([type=range])')) return;
+  if (musicKeys()) { if (n[1] < 9) tap(n[1] - 1); return; }
   if (!S.bells[n[1] - 1]) return;
   ring(n[1] - 1); paint();
 });
@@ -538,6 +604,57 @@ function drawRoll() {
   r.fillStyle = P.head; r.fillRect(X(S.phase) - 1, 0, 2, h);
 }
 
+// The music grid: a strip with every bar on top, and the notes of one bar below, high rows first.
+const STRIP = 18, EDGE = [30, 10];
+function drawMusic() {
+  const [w, h] = fit(roll, r), W = w - EDGE[0] - EDGE[1], steps = S.score.steps, at = spot() % steps.length, b = viewBar();
+  if (W < 10) return;
+  r.clearRect(0, 0, w, h);
+  steps.forEach((n, i) => { if (n) { r.fillStyle = P.solo; const c = [0, 1, 2, 3, 4, 5, 6, 7].filter(q => n >> q & 1); for (const q of c) r.fillRect(EDGE[0] + i / steps.length * W, 11 - q * 1.4, Math.max(1.5, W / steps.length - 0.5), 1.4); } });
+  for (let i = 0; i < bars(); i++) { r.fillStyle = i === b ? `rgba(${P.band},.28)` : P.line; r.fillRect(EDGE[0] + i / bars() * W + 1, i === b ? 0 : 12, W / bars() - 2, i === b ? 14 : 2); }
+  r.fillStyle = P.head; r.fillRect(EDGE[0] + at / steps.length * W - 1, 0, 2, 14);
+  const cw = W / C.BAR, ch = (h - STRIP) / 8, here = Math.floor(at / C.BAR) === b ? Math.floor(at % C.BAR) : -1;
+  r.font = '700 13px "Alegreya Sans", sans-serif'; r.textBaseline = 'middle'; r.textAlign = 'right';
+  for (let q = 0; q < 8; q++) {
+    const y = STRIP + (7 - q) * ch;
+    r.globalAlpha = 1; r.fillStyle = P.label; r.fillText(S.score.rows[q],EDGE[0] - 8, y + ch / 2);
+    for (let i = 0; i < C.BAR; i++) {
+      const on = steps[b * C.BAR + i] >> q & 1;
+      r.fillStyle = on ? (i === here ? P.now : P.dot) : i === here ? `rgba(${P.band},.3)` : P.line;
+      r.globalAlpha = on || i === here ? 1 : i % 8 < 4 ? 0.95 : 0.5;
+      r.fillRect(EDGE[0] + i * cw + 1, y + 1, cw - 2, ch - 2);
+    }
+  }
+  r.globalAlpha = 1;
+}
+function cellAt(e) {
+  const box = roll.getBoundingClientRect(), x = (e.clientX - box.left - EDGE[0]) / (box.width - EDGE[0] - EDGE[1]), y = e.clientY - box.top;
+  if (x < 0 || x >= 1) return null;
+  if (y < STRIP) return { bar: Math.floor(x * bars()) };
+  const q = 7 - Math.floor((y - STRIP) / (box.height - STRIP) * 8);
+  return q < 0 || q > 7 ? null : { n: bar * C.BAR + Math.floor(x * C.BAR), r: q };
+}
+function pen(c) {
+  stroke.last = c;
+  const had = S.score.steps[c.n] >> c.r & 1; if (had === stroke.on) return;
+  if (stroke.on) { S.score.steps[c.n] |= 1 << c.r; sound(c.r, 0); } else S.score.steps[c.n] &= ~(1 << c.r);
+}
+roll.addEventListener('pointerdown', e => {
+  if (!S.score.on || e.button !== 0) return;
+  bar = viewBar(); const c = cellAt(e); if (!c) return;
+  wake(); follow = false;
+  if (c.bar !== undefined) { bar = c.bar; return paint(); }
+  remember(); stroke = { on: S.score.steps[c.n] >> c.r & 1 ? 0 : 1 }; pen(c);
+  try { roll.setPointerCapture(e.pointerId); } catch (x) { /* the pointer is already gone */ }
+});
+roll.addEventListener('pointermove', e => {
+  const c = stroke && cellAt(e); if (!c || c.r === undefined) return;
+  // a quick hand jumps over cells: fill in the ones between
+  const from = stroke.last, far = Math.max(1, Math.abs(c.n - from.n), Math.abs(c.r - from.r));
+  for (let i = 1; i <= far; i++) pen({ n: Math.round(from.n + (c.n - from.n) * i / far), r: Math.round(from.r + (c.r - from.r) * i / far) });
+});
+for (const end of ['pointerup', 'pointercancel']) roll.addEventListener(end, () => { if (stroke) { stroke = null; save(); paint(); } });
+
 // --- main loop
 let last = performance.now(), slow = 0, autoT = 0;
 function advance() {
@@ -551,9 +668,9 @@ function advance() {
   if (slow > 0.12) { slow = 0; tick(); }
   return Math.min(dt, 0.1);
 }
-function frame() { const dt = advance(); drawScene(dt); drawRoll(); requestAnimationFrame(frame); }
+function frame() { const dt = advance(); runMusic(); drawScene(dt); if (S.score.on) drawMusic(); else drawRoll(); requestAnimationFrame(frame); }
 
-rebuild();
+rebuild(); seek(0);
 if (S.time) {
   const gone = (Date.now() - S.time) / 1000;
   if (gone > 60) { S.swing = 0; rebuild(); const o = C.offline(S, gone); toast(T.away(span(gone), fmt(o.gain))); }
