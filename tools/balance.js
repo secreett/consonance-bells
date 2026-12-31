@@ -1,0 +1,55 @@
+// Plays the game with a simple buyer and prints the pace. Run: node tools/balance.js [swing 0..1] [drops to play, default 0]
+const C = require('../core.js');
+const skill = +(process.argv[2] ?? 0.5);
+const drops = +(process.argv[3] ?? 0);
+const s = C.fresh();
+const log = m => console.log(`${(s.played / 60).toFixed(1).padStart(7)} min  ${m}`);
+function retune() {
+  let better = true;
+  while (better) {
+    better = false; let bi, bk, bg = 1e-9;
+    s.bells.forEach((b, i) => { for (let k = 1; k <= C.reach(s); k++) { const g = C.tunePreview(s, i, k); if (g > bg) { bg = g; bi = i; bk = k; better = true; } } });
+    if (better) C.tune(s, bi, bk);
+  }
+  s.basses.forEach((b, i) => { let g = 1e-9, n = 0; for (let k = 1; k <= C.bassReach(s); k++) { const x = C.bassPreview(s, i, k); if (x > g) { g = x; n = k; } } if (n) C.tuneBass(s, i, n); });
+}
+function hunt() { // hang a missing interval if the bells and reach allow it
+  for (const it of C.INTERVALS) {
+    if (s.found[it.id] || it.parts.length > s.bells.length || it.parts.at(-1) > C.reach(s)) continue;
+    it.parts.forEach((k, i) => C.tune(s, i, k)); 
+    C.discover(s); return true;
+  }
+}
+let lastMelt = 0, t = 0;
+let lapStart = 0, lapMelts = 0;
+while ((!s.won || s.drops < drops) && s.played < 40 * 3600) {
+  const dt = s.played < 600 ? 1 : 3;
+  s.swing = skill * C.swingCap(s);
+  C.earn(s, C.perSecond(s) * dt); s.played += dt; t += dt;
+  if (t % 30 < dt) { if (!hunt()) retune(); }
+  C.automate(s);
+  for (let n = 0; n < 30; n++) {
+    const base = C.perSecond(s); let best = null, score = 0;
+    const tryIt = (name, cost, fn) => { if (cost > s.tone * 1) return; const c = structuredClone(s); fn(c); const r = (C.perSecond(c) / base - 1) / cost; if (r > score) { score = r; best = [name, fn]; } };
+    s.bells.forEach((b, i) => tryIt('lvl', C.levelQuote(s, i, 1).cost, x => C.buyLevel(x, i, 1)));
+    for (const id of ['harmony', 'tempo']) if (!C.shopMaxed(s, id)) tryIt(id, C.shopCost(s, id), x => C.buyShop(x, id));
+    if (C.canHang(s) && C.bellCost(s) <= s.tone) { C.buyBell(s); if (s.melts < 1 && !s.drops) log(`bell ${s.bells.length}`); retune(); continue; }
+    if (!C.shopMaxed(s, 'reach') && C.shopCost(s, 'reach') <= s.tone * .5) { C.buyShop(s, 'reach'); retune(); continue; }
+    if (!best) break; best[1](s);
+  }
+  if (C.buyGreatBell(s)) { log('GREAT BELL'); if (!drops) break; }
+  const hum = C.dropGain(s);
+  if (hum && (hum >= Math.max(1, s.humEver * 0.4) || s.played - lapStart > 5400)) {
+    C.drop(s);
+    while (C.buyBass(s)); s.basses.forEach((b, i) => { while (C.buyBassLevel(s, i)); });
+    log(`DROP ${s.drops} +${hum} hum after ${((s.played - lapStart) / 60).toFixed(0)} min, ${s.melts - lapMelts} melts, basses ${s.basses.map(b => b.n + '/' + b.lvl)}`);
+    lapStart = lastMelt = s.played; lapMelts = s.melts; continue;
+  }
+  const g = C.meltGain(s), since = s.played - lastMelt;
+  if (g >= Math.max(3, s.bronzeEver * 0.6) && since > 240 || (since > 2400 && g > s.bronzeEver * .25)) {
+    if (!s.drops) log(`melt #${s.melts + 1} +${g} bronze, run ${s.run.toExponential(1)}, ${(since / 60).toFixed(0)} min, bells ${s.bells.map(b => b.k)}, found ${C.foundCount(s)}`);
+    C.melt(s); lastMelt = s.played;
+    for (const id in C.PERKS) C.buyPerk(s, id); while (C.buyAlloy(s));
+  }
+}
+log(`end: tone ${s.tone.toExponential(1)} run ${s.run.toExponential(1)} bronze ${s.bronzeEver} alloy ${s.alloy} found ${C.foundCount(s)} ps ${C.perSecond(s).toExponential(1)} shop ${JSON.stringify(s.shop)} bells ${s.bells.map(b=>b.k+'/'+b.lvl)}`);

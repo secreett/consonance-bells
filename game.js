@@ -1,0 +1,449 @@
+{
+'use strict';
+const C = window.Core, KEY = 'consonance-save', PREF = 'consonance-prefs';
+const $ = id => document.getElementById(id);
+const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } } };
+const parse = t => { try { return JSON.parse(t); } catch (e) { return null; } };
+const encode = s => btoa(JSON.stringify(s));
+const decode = t => { try { return C.clean(JSON.parse(atob(String(t).trim()))); } catch (e) { return null; } };
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+
+const pref = Object.assign({ vol: 0.35, amount: 1, scene: 'night', askMelt: true }, parse(store.get(PREF)) || {});
+const T = window.TEXT;
+if (!SCENES[pref.scene]) pref.scene = 'night';
+let P = SCENES[pref.scene];
+document.documentElement.dataset.scene = pref.scene;
+const savePref = () => store.set(PREF, JSON.stringify(pref));
+
+let S = decode(store.get(KEY) || '') || C.fresh();
+let list = [], income = 0, tab = 'bells', armed = '', armedTimer = 0, cloudWaiting = null;
+const seen = {};
+
+// --- numbers
+function fmt(x) {
+  if (x < 1000) return x < 100 && x % 1 > 0.05 ? x.toFixed(1) : String(Math.floor(x + 1e-9));
+  if (x >= 1e15) return x.toExponential(2).replace('e+', 'e');
+  const e = Math.min(4, Math.floor(Math.log10(x) / 3)), v = x / 1000 ** e;
+  return (v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : v.toFixed(0)) + ['', 'K', 'M', 'B', 'T'][e];
+}
+function span(sec) {
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
+  return h ? `${h} ${T.h} ${m} ${T.m}` : m ? `${m} ${T.m}` : `${Math.floor(sec)} ${T.s}`;
+}
+function toast(text) {
+  const d = document.createElement('div'); d.textContent = text; $('toasts').append(d);
+  while ($('toasts').children.length > 4) $('toasts').firstChild.remove();
+  setTimeout(() => d.remove(), 5000);
+}
+
+// --- sound: beats are pitches too, so the ratios you hang are the intervals you hear
+let ac = null, out = null, voices = 0;
+function wake() {
+  if (!ac) try {
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    const comp = ac.createDynamicsCompressor(); out = ac.createGain();
+    out.gain.value = pref.vol; out.connect(comp); comp.connect(ac.destination);
+  } catch (e) { ac = null; }
+  if (ac && ac.state === 'suspended') ac.resume().catch(() => {});
+}
+function chime(k) {
+  if (!ac || ac.state !== 'running' || !pref.vol || document.hidden || voices > 36) return;
+  const t = ac.currentTime, f = 98 * k, long = 2.6 / Math.sqrt(k) + 0.25;
+  [[1, 0.22], [2.4, 0.07], [0.5, 0.06]].forEach(([r, v], n) => {
+    const o = ac.createOscillator(), g = ac.createGain(), len = n === 1 ? long * 0.4 : long;
+    o.frequency.value = f * r;
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v / (1 + k * 0.09), t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    o.connect(g); g.connect(out); voices++; o.onended = () => voices--; o.start(t); o.stop(t + len);
+  });
+}
+
+// Basses hum at the start of every cycle, three octaves below a bell with the same number.
+function drone(n, i) {
+  if (!ac || ac.state !== 'running' || !pref.vol || document.hidden) return;
+  const t = ac.currentTime, len = Math.min(5, C.cycle(S) * 1.1), f = 98 * n / 8;
+  [1, 2, 3, 4, 6].forEach((h, j) => {
+    if (f * h < 30) return;
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.value = f * h; o.detune.value = (i - 1.5) * 2;
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.13 / (j + 1), t + 0.08); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + len);
+  });
+}
+
+// --- time
+const rebuild = () => { list = C.events(S); income = C.perCycle(S); };
+const fx = { ring: [], text: [], flash: 0, glow: [], miss: 0 };
+let hits = new Map(); // chord position -> cycle number already struck by hand
+let turn = 0, hitThisTurn = false;
+
+function strike(e) {
+  C.earn(S, e.pay * C.swingMult(S));
+  for (const i of e.who) { chime(S.bells[i].k); fx.glow[i] = 1; }
+  fx.ring.push({ who: e.who.slice(), age: 0 });
+  if (e.who.length > 1) fx.text.push({ i: e.who[e.who.length - 1], s: '+' + fmt(e.pay * C.swingMult(S)), age: 0 });
+  if (e.at === 0 && S.bells.length > 1) fx.flash = 1;
+  if (e.at === 0) S.basses.forEach((b, i) => drone(b.n, i));
+}
+function endTurn() {
+  turn++;
+  if (!hitThisTurn && S.swing > 0) S.swing = Math.max(0, S.swing - 1);
+  hitThisTurn = false;
+  const got = C.discover(S);
+  if (got.length) { got.forEach(id => toast(T.foundToast(T.intervals[id]))); rebuild(); paint(); }
+}
+function step(dt) {
+  S.played += dt;
+  const len = C.cycle(S);
+  if (dt > 1) { // the tab was asleep: pay whole stretches at once
+    C.earn(S, income * dt / len);
+    const p = S.phase + dt / len;
+    if (p >= 1) endTurn();
+    S.phase = p % 1;
+    return;
+  }
+  const from = S.phase, to = from + dt / len;
+  for (const e of list) if (e.at > from && e.at <= to) strike(e);
+  if (to >= 1) {
+    endTurn();
+    for (const e of list) if (e.at <= to - 1) strike(e);
+  }
+  S.phase = to % 1;
+}
+
+// Press in time: the nearest chord within the window counts, once per cycle.
+function press() {
+  wake();
+  const need = S.bells.length > 1 ? 2 : 1, len = C.cycle(S), win = C.hitWindow(S);
+  let best = null, gap = Infinity;
+  for (const e of list) if (e.who.length >= need) for (const lap of [-1, 0, 1]) {
+    const d = (e.at + lap - S.phase) * len;
+    if (Math.abs(d) < Math.abs(gap)) { gap = d; best = { e, lap: turn + lap }; }
+  }
+  if (!best || Math.abs(gap) > win) { S.swing = Math.floor(S.swing / 2); fx.miss = 1; return tick(); }
+  if (hits.get(best.e.at) === best.lap) return;
+  hits.set(best.e.at, best.lap); hitThisTurn = true;
+  S.swing = Math.min(C.swingCap(S), S.swing + 1);
+  const pay = best.e.pay * C.swingMult(S) * C.hitMult(S);
+  C.earn(S, pay);
+  fx.text.push({ i: best.e.who[0], s: '+' + fmt(pay), age: 0, hot: true });
+  for (const i of best.e.who) fx.glow[i] = 1.6;
+  tick();
+}
+
+// --- panels
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const buyBtn = (act, id) => `<button class="buy" id="${act}-${id}" data-act="${act}" data-id="${id}"></button>`;
+const pct = g => { const p = g * 100; return (p > 0 ? '+' : p < 0 ? '−' : '') + (Math.abs(p) >= 1000 ? fmt(Math.abs(p)) : Math.abs(p).toFixed(Math.abs(p) < 10 ? 1 : 0)) + '%'; };
+
+const stepper = (kind, i, value, name, input, less, more) => `<div class="tune" role="group" aria-label="${name}">
+      <button data-act="${kind}down" data-id="${i}" id="${kind}down-${i}" aria-label="${less}"></button><input id="${kind}beat-${i}" data-${kind}beat="${i}" data-typed type="text" inputmode="numeric" maxlength="2" autocomplete="off" value="${value}" aria-label="${input}"><button data-act="${kind}up" data-id="${i}" id="${kind}up-${i}" aria-label="${more}"></button></div>`;
+const goals = (list, have, name, need) => `<ol>${list.map(m => `<li class="${have >= m.need ? 'got' : ''}"><span>${name[m.id]}</span><b>${need(fmt(m.need), m.need)}</b><i style="width:${Math.min(100, have / m.need * 100)}%"></i></li>`).join('')}</ol>`;
+const counters = o => `<dl>${Object.keys(o).map(k => `<div><dt>${o[k]}</dt><dd id="${k}"></dd></div>`).join('')}</dl>`;
+
+const views = {
+  bells: () => `<div class="set"><span>${T.amount}</span>${[1, 10, 'max'].map(a => `<button class="plain" data-act="amount" data-id="${a}" aria-pressed="${pref.amount === a}">${a === 'max' ? T.max : '×' + a}</button>`).join('')}<span id="best"></span></div>
+    <div class="slots" role="group" aria-label="${T.presets}"><h3>${T.presets}</h3>${S.presets.map((p, n) => `<div><button class="load" data-act="load" data-id="${n}" id="load-${n}" aria-label="${T.presetLoad(n + 1)}${p ? ': ' + p.join(', ') : ''}" ${p ? '' : 'disabled'}><b>${n + 1}</b><span>${p ? p.join(' ') : T.presetEmpty}</span></button><button class="keep" data-act="keep" data-id="${n}" id="keep-${n}" aria-label="${T.presetStore(n + 1)}"></button></div>`).join('')}</div>` +
+    S.bells.map((b, i) => `<div class="row bell">${stepper('', i, b.k, T.beats + ', ' + T.bell(i + 1), T.beatInput(i + 1), T.less, T.more)}
+      <div><h3>${T.bell(i + 1)}</h3><p id="lvl-${i}"></p><p id="worth-${i}"></p></div>${buyBtn('level', i)}</div>`).join('') +
+    (S.bells.length < C.MAX_BELLS ? `<div class="row"><div><h3>${T.hang}</h3><p id="hangsub"></p></div>${buyBtn('hang', 0)}</div>` : `<p>${T.full}</p>`),
+  shop: () => Object.keys(C.SHOP).map(id => `<div class="row"><div><h3>${T.shop[id][0]}</h3><p id="shoptext-${id}"></p></div>${buyBtn('shop', id)}</div>`).join(''),
+  intervals: () => `<p>${T.intervalsTop(C.foundCount(S), C.INTERVALS.length, Math.pow(C.INTERVAL_MULT, C.foundCount(S)).toFixed(2))}</p>` +
+    C.INTERVALS.map(i => `<div class="row ${S.found[i.id] ? 'done' : ''}"><div><h3>${T.intervals[i.id]}</h3>${S.found[i.id] ? `<p>${T.found}</p>` : C.sounding(S, i.parts) ? `<p>${T.ringing}</p>` : ''}</div><span class="ratio">${i.parts.join(':')}</span></div>`).join(''),
+  foundry: () => `<div class="hero"><h2>${T.foundry}</h2><p>${T.foundrySub}</p>${counters({ bronzeNow: T.bronzeNow, bronzeAll: T.bronzeAll, bronzeBest: T.bronzeBest, bronzeBonus: T.bronzeBonus })}<button class="buy wide" id="melt" data-act="melt"></button><p id="next"></p></div>
+    <div class="hero goals"><h2>${T.milestones}</h2><p>${T.milestonesSub}</p>${goals(C.MILESTONES, S.bestMelt, T.goals, T.need)}</div>` +
+    Object.keys(C.PERKS).map(id => { const own = S.perks[id]; return `<div class="row ${own ? 'done' : ''}"><div><h3>${T.perks[id][0]}</h3><p>${T.perks[id][1]}</p></div>${own ? (id in S.auto ? `<button class="plain" data-act="auto" data-id="${id}" aria-pressed="${S.auto[id]}">${S.auto[id] ? T.on : T.off}</button>` : `<span>${T.bought}</span>`) : buyBtn('perk', id)}</div>`; }).join('') +
+    `<div class="row"><div><h3>${T.alloy(S.alloy + 1)}</h3><p>${T.alloySub}</p></div>${buyBtn('alloy', 0)}</div>` +
+    (C.dropped(S, 'smelter') ? `<div class="row done"><div><h3>${T.smelter}</h3><p>${T.smelterSub}</p></div><button class="plain" data-act="auto" data-id="smelter" id="auto-smelter" aria-pressed="${S.auto.smelter}">${S.auto.smelter ? T.on : T.off}</button></div>` : '') +
+    `<div class="hero"><h2>${T.great}</h2>${S.won ? `<p>${T.wonAt(span(S.wonAt))}</p>` : `<p>${T.greatSub}</p><button class="buy wide" id="great-0" data-act="great"></button>`}</div>`,
+  bass: () => `<div class="hero"><h2>${T.drop}</h2><p>${T.dropSub}</p>${counters({ humNow: T.humNow, humAll: T.humAll, humDrops: T.humDrops, humBonus: T.humBonus })}<button class="buy wide" id="drop" data-act="drop"></button><p id="dropnext"></p></div>
+    <h2>${T.basses}</h2><p>${S.drops ? T.bassesSub : T.bassesLocked}</p>` +
+    S.basses.map((b, i) => `<div class="row bell">${stepper('b', i, b.n, T.bass(i + 1), T.bassInput(i + 1), T.bassLess, T.bassMore)}<div><h3>${T.bass(i + 1)}</h3><p>${T.level(b.lvl)}</p><p>${T.lifts(fmt(C.bassPower(b)), [...new Set(S.bells.map(x => x.k).filter(k => k % b.n === 0))].sort((x, y) => x - y).join(', '))}</p></div>${buyBtn('blevel', i)}</div>`).join('') +
+    (C.canString(S) ? `<div class="row"><div><h3>${T.string}</h3><p>${T.stringSub}</p></div>${buyBtn('string', 0)}</div>` : S.drops ? `<p>${T.bassFull}</p>` : '') +
+    `<div class="hero goals"><h2>${T.dropGoals}</h2><p>${T.dropGoalsSub}</p>${goals(C.DROP_GOALS, S.drops, T.deep, (x, n) => T.drops(n))}</div>`,
+  settings: () => `<h2>${T.background}</h2><div class="scenes">${Object.keys(SCENES).map(n => `<button data-act="scene" data-id="${n}" id="scene-${n}" aria-pressed="${pref.scene === n}"><canvas data-thumb="${n}"></canvas>${T.scenes[n]}</button>`).join('')}</div>
+    <h2>${T.asking}</h2><div class="row"><h3>${T.askMelt}</h3><button class="plain" data-act="askmelt" id="askmelt" aria-label="${T.askMelt}" aria-pressed="${pref.askMelt}">${pref.askMelt ? T.on : T.off}</button></div>
+    <h2><label for="vol">${T.volume}</label></h2><input type="range" id="vol" min="0" max="1" step="0.01" value="${pref.vol}">
+    <h2>${T.saves}</h2><p>${T.saveSub}</p><p id="cloud"></p><div class="set"><button class="plain" data-act="file" id="file">${T.file}</button><button class="plain" data-act="open" id="open">${T.open}</button><input type="file" id="pick" accept=".txt,text/plain" hidden></div><textarea id="code" aria-label="${T.codeLabel}" spellcheck="false"></textarea>
+    <div class="set"><button class="plain" data-act="export">${T.exp}</button><button class="plain" data-act="import">${T.imp}</button><button class="plain" data-act="wipe" id="wipe">${T.wipe}</button></div>
+    <h2>${T.stats}</h2><p id="stats"></p>`,
+};
+function paint() {
+  const focus = document.activeElement, id = focus && focus.id, code = $('code') && $('code').value;
+  const draft = focus && focus.dataset.typed !== undefined ? focus.value : null;
+  const caret = draft !== null ? [focus.selectionStart, focus.selectionEnd] : null;
+  const at = $('panel').scrollTop, page = scrollY;
+  if (tab === 'bass' && !S.won) tab = 'bells';
+  $('tabs').innerHTML = Object.keys(views).filter(v => v !== 'bass' || S.won).map(v => `<button role="tab" id="tab-${v}" data-act="tab" data-id="${v}" aria-selected="${v === tab}">${T.tabs[v]}</button>`).join('');
+  $('panel').innerHTML = views[tab]();
+  $('panel').setAttribute('aria-labelledby', 'tab-' + tab);
+  if (code && $('code')) $('code').value = code;
+  $('scene').setAttribute('aria-label', T.sceneLabel); $('roll').setAttribute('aria-label', T.rollLabel);
+  const effect = (id, sign, g) => {
+    const el = $(id), flat = Math.abs(g) < 0.0005;
+    el.innerHTML = `<i>${sign}</i>` + (g === null ? '' : `<span class="${flat ? '' : g > 0 ? 'up' : 'down'}">${pct(flat ? 0 : g)}</span>`);
+    el.disabled = g === null;
+  };
+  if (tab === 'bells') S.bells.forEach((b, i) => { effect('down-' + i, '−', C.tunePreview(S, i, b.k - 1)); effect('up-' + i, '+', C.tunePreview(S, i, b.k + 1)); });
+  if (tab === 'bass') S.basses.forEach((b, i) => { effect('bdown-' + i, '−', C.bassPreview(S, i, b.n - 1)); effect('bup-' + i, '+', C.bassPreview(S, i, b.n + 1)); });
+  document.querySelectorAll('[data-thumb]').forEach(c => { const x = c.getContext('2d'), [w, h] = fit(c, x); if (w) SCENES[c.dataset.thumb].draw(x, w, h, 0); });
+  tick();
+  // Restore focus and scroll only once every label is filled in: a half-empty list is shorter and would jump.
+  if (id && $(id) && document.activeElement !== $(id)) { $(id).focus({ preventScroll: true }); if (draft !== null) { $(id).value = draft; $(id).setSelectionRange(...caret); } }
+  $('panel').scrollTop = at;
+  if (scrollY !== page) scrollTo(0, page);
+}
+const put = (id, html) => { const e = $(id); if (e && e._h !== html) e.innerHTML = e._h = html; };
+const buy = (id, label, cost, ok) => { const e = $(id); if (!e) return; put(id, `${label}${cost ? `<small>${cost}</small>` : ''}`); if (e.disabled === ok) e.disabled = !ok; };
+
+function tick() { // cheap text refresh, about 8 times a second
+  put('tone', fmt(S.tone)); put('rate', T.perSec(fmt(C.swingMult(S) * income / C.cycle(S))));
+  put('swing', T.swing(Math.floor(S.swing), C.swingCap(S), Math.round((C.swingMult(S) - 1) * 100)));
+  put('hint', T.hints[S.bells.length < 2 ? 0 : S.bells.length < 3 ? (S.shop.reach ? 2 : 1) : C.foundCount(S) < 4 ? 3 : Math.floor(S.played / 30) % (S.basses.length ? 5 : 4)]);
+  if (tab === 'bells') {
+    put('best', T.best(C.reach(S)));
+    const m = C.globalMult(S);
+    S.bells.forEach((b, i) => {
+      const q = C.levelQuote(S, i, pref.amount);
+      put('lvl-' + i, T.level(b.lvl)); put('worth-' + i, T.worth(fmt(C.bellValue(i, b.lvl) * m * C.bassMult(S, b.k))) + (C.bassMult(S, b.k) > 1 ? '<br>' + T.lifted(fmt(C.bassMult(S, b.k))) : ''));
+      buy('level-' + i, T.up(q.n), fmt(q.cost), q.ok);
+    });
+    S.presets.forEach((p, n) => put('keep-' + n, armed === 'keep' + n ? T.presetOver : T.presetSave));
+    put('hangsub', C.canHang(S) ? T.hangSub : T.noBeat);
+    buy('hang-0', T.bell(S.bells.length + 1), fmt(C.bellCost(S)), C.canHang(S) && S.tone >= C.bellCost(S));
+  } else if (tab === 'shop') {
+    const now = { reach: C.reach(S), harmony: C.harmony(S).toFixed(2), tempo: C.cycle(S).toFixed(2) };
+    for (const id in C.SHOP) {
+      put('shoptext-' + id, T.shop[id][1]({ now: now[id] }));
+      if (C.shopMaxed(S, id)) buy('shop-' + id, T.maxed, '', false);
+      else buy('shop-' + id, fmt(C.shopCost(S, id)), '', S.tone >= C.shopCost(S, id));
+    }
+  } else if (tab === 'foundry') {
+    const g = C.meltGain(S);
+    put('bronzeNow', fmt(S.bronze)); put('bronzeAll', fmt(S.bronzeEver)); put('bronzeBest', fmt(S.bestMelt)); put('bronzeBonus', `×${fmt(1 + S.bronzeEver * 0.05)}`);
+    buy('melt', armed === 'melt' ? T.sure : g ? T.meltFor(fmt(g)) : T.meltNo(fmt(C.nextBronzeAt(S))), '', g > 0);
+    put('next', g ? T.nextAt(fmt(C.nextBronzeAt(S))) : '');
+    for (const id in C.PERKS) buy('perk-' + id, fmt(C.PERKS[id].cost), T.bronzeUnit, S.bronze >= C.PERKS[id].cost);
+    buy('alloy-0', fmt(C.alloyCost(S)), T.bronzeUnit, S.bronze >= C.alloyCost(S));
+    buy('great-0', T.cast, fmt(C.GREAT_BELL_COST), S.tone >= C.GREAT_BELL_COST);
+  } else if (tab === 'bass') {
+    const g = C.dropGain(S);
+    put('humNow', fmt(S.hum)); put('humAll', fmt(S.humEver)); put('humDrops', fmt(S.drops)); put('humBonus', `×${fmt(1 + S.humEver * 0.25)}`);
+    buy('drop', armed === 'drop' ? T.dropSure : g ? T.dropFor(fmt(g)) : T.dropNo(fmt(C.DROP_FROM)), '', g > 0);
+    put('dropnext', T.dropAt(fmt(C.nextHumAt(S)), fmt(S.lap)));
+    S.basses.forEach((b, i) => buy('blevel-' + i, T.up(1), `${fmt(C.bassLevelCost(S, i))} ${T.humUnit}`, S.hum >= C.bassLevelCost(S, i)));
+    if (C.canString(S)) buy('string-0', fmt(C.bassCost(S)), T.humUnit, S.hum >= C.bassCost(S));
+  } else if (tab === 'settings') {
+    put('cloud', { ok: T.cloudOk, off: T.cloudOff, bad: T.cloudBad, none: '' }[Galaxy.state]);
+    put('wipe', armed === 'wipe' ? T.wipeSure : T.wipe);
+    put('stats', `${T.played}: ${span(S.played)}<br>${T.ever}: ${fmt(S.ever)}<br>${T.melts}: ${S.melts}`);
+  }
+  const news = tab !== 'foundry' && !seen.foundry && C.meltGain(S) > 0;
+  $('tab-foundry').classList.toggle('new', news);
+  if ($('tab-bass')) $('tab-bass').classList.toggle('new', tab !== 'bass' && !seen.bass && C.dropGain(S) > 0);
+}
+const arm = id => { if (armed === id) { armed = ''; return true; } armed = id; clearTimeout(armedTimer); armedTimer = setTimeout(() => { armed = ''; tick(); }, 4000); tick(); return false; };
+
+function adopt(s) { S = s; hits.clear(); swingNow.length = 0; rebuild(); paint(); save(); }
+const acts = {
+  tab(id) { tab = id; seen[id] = 1; $('panel').scrollTop = 0; },
+  amount(id) { pref.amount = id === 'max' ? 'max' : +id; savePref(); },
+  down(id) { C.tune(S, +id, S.bells[id].k - 1); }, up(id) { C.tune(S, +id, S.bells[id].k + 1); },
+  bdown(id) { C.tuneBass(S, +id, S.basses[id].n - 1); }, bup(id) { C.tuneBass(S, +id, S.basses[id].n + 1); },
+  blevel(id) { C.buyBassLevel(S, +id); }, string() { C.buyBass(S); },
+  drop() { if (!C.dropGain(S) || !arm('drop')) return; const g = C.drop(S); hits.clear(); swingNow.length = 0; seen.bass = seen.foundry = 0; fx.flash = 3; toast(T.dropped(fmt(g))); C.DROP_GOALS.filter(m => m.need === S.drops).forEach(m => toast(T.newGoal(T.deep[m.id]))); save(); },
+  level(id) { C.buyLevel(S, +id, pref.amount); }, hang() { C.buyBell(S); }, shop(id) { C.buyShop(S, id); },
+  perk(id) { C.buyPerk(S, id); }, alloy() { C.buyAlloy(S); },
+  auto(id) { S.auto[id] = !S.auto[id]; },
+  great() { if (C.buyGreatBell(S)) { fx.flash = 3; [1, 2, 3, 4, 5, 6].forEach(chime); [2, 4].forEach(drone); toast(T.bassOpen); save(); } },
+  melt() { if (!C.meltGain(S) || (pref.askMelt && !arm('melt'))) return; const old = S.bestMelt, g = C.melt(S); hits.clear(); swingNow.length = 0; seen.foundry = 0; toast(T.melted(fmt(g))); C.MILESTONES.filter(m => m.need > old && m.need <= S.bestMelt).forEach(m => toast(T.newGoal(T.goals[m.id]))); save(); },
+  load(id) { if (!C.loadPreset(S, +id)) toast(T.presetPart); },
+  keep(id) { const p = S.presets[id]; if (p && p.join() !== S.bells.map(b => b.k).join() && !arm('keep' + id)) return; C.storePreset(S, +id); save(); },
+  scene(id) { pref.scene = id; P = SCENES[id]; document.documentElement.dataset.scene = id; savePref(); },
+  askmelt() { pref.askMelt = !pref.askMelt; savePref(); },
+  file() {
+    const d = new Date(), two = n => String(n).padStart(2, '0'), a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([encode(S)], { type: 'text/plain' }));
+    a.download = `consonance-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.txt`;
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); toast(T.fileSent);
+  },
+  open() { $('pick').click(); },
+  export() { $('code').value = encode(S); $('code').select(); },
+  import() { const s = decode($('code').value); if (!s) return toast(T.badCode); $('code').value = ''; adopt(s); toast(T.loaded); },
+  wipe() { if (arm('wipe')) adopt(C.fresh()); },
+  cloud() { const s = cloudWaiting; closeCloud(); if (s) { adopt(s); toast(T.loaded); } }, local() { closeCloud(); },
+};
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
+  wake(); acts[b.dataset.act](b.dataset.id); rebuild(); paint();
+});
+document.addEventListener('input', e => { if (e.target.id === 'vol') { pref.vol = +e.target.value; if (out) out.gain.value = pref.vol; savePref(); } });
+// Beats can be typed: Enter or leaving the field applies, Escape cancels.
+document.addEventListener('focusin', e => { if (e.target.dataset.typed !== undefined) e.target.select(); });
+document.addEventListener('change', async e => {
+  const el = e.target;
+  if (el.dataset.typed !== undefined) {
+    const k = parseInt(el.value, 10), bass = el.dataset.bbeat, i = +(bass || el.dataset.beat);
+    if (k > 0) { if (bass) C.tuneBass(S, i, Math.min(k, C.bassReach(S))); else C.tune(S, i, Math.min(k, C.reach(S))); }
+    el.value = bass ? S.basses[i].n : S.bells[i].k; rebuild();
+    setTimeout(paint); // let a click that caused the change land first
+  }
+  if (el.id === 'pick' && el.files[0]) {
+    const s = el.files[0].size < 1e6 ? decode(await el.files[0].text()) : null;
+    if (s) { adopt(s); toast(T.loaded); } else { el.value = ''; toast(T.badCode); }
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.target.dataset.typed === undefined) return;
+  if (e.key === 'Escape') e.target.value = e.target.defaultValue;
+  if (e.key === 'Enter' || e.key === 'Escape') e.target.blur();
+});
+$('scene').addEventListener('pointerdown', e => { if (e.button === 0) press(); });
+// A clicked button keeps focus, so Space must still ring the bells instead of buying again.
+// Space activates a button only for players who move between buttons with Tab.
+let byTab = false, rang = false;
+document.addEventListener('pointerdown', () => { byTab = false; }, true);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Tab') byTab = true;
+  if (e.code !== 'Space' && !(e.key === 'Enter' && e.target === $('scene'))) return;
+  if (e.target.closest('textarea,input:not([type=range])') || (byTab && e.target.closest('button'))) { rang = false; return; }
+  e.preventDefault(); rang = e.code === 'Space'; if (!e.repeat) press();
+});
+// Firefox clicks a focused button when Space is released, so that is cancelled too.
+document.addEventListener('keyup', e => { if (e.code === 'Space' && rang) { rang = false; e.preventDefault(); } });
+
+// --- saving
+function save() {
+  S.time = Date.now(); store.set(KEY, encode(S));
+}
+const cloudSave = () => Galaxy.save(encode(S), `${fmt(S.ever)} tone, ${S.melts} melts`);
+function closeCloud() { cloudWaiting = null; Galaxy.ready = true; $('notice').hidden = true; cloudSave(); }
+Galaxy.onChange = () => tick();
+Galaxy.onCloud = text => {
+  const s = decode(text);
+  if (!s || s.played <= S.played + 30) { Galaxy.ready = true; return; }
+  cloudWaiting = s;
+  $('notice').innerHTML = `${T.cloudAsk(span(s.played), span(S.played))}<br><button class="plain" data-act="cloud">${T.useCloud}</button><button class="plain" data-act="local">${T.keepLocal}</button>`;
+  $('notice').hidden = false;
+};
+
+// --- drawing
+const scene = $('scene'), roll = $('roll'), g = scene.getContext('2d'), r = roll.getContext('2d');
+const swingNow = [];
+const fit = (c, x) => { const d = Math.min(2, devicePixelRatio || 1), w = c.clientWidth, h = c.clientHeight; if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); } x.setTransform(d, 0, 0, d, 0, 0); return [w, h]; };
+function bellShape(R) {
+  g.beginPath(); g.moveTo(-R * 0.28, 0);
+  g.bezierCurveTo(-R * 0.75, R * 0.1, -R * 0.55, R * 1.05, -R, R * 1.5);
+  g.quadraticCurveTo(0, R * 1.72, R, R * 1.5);
+  g.bezierCurveTo(R * 0.55, R * 1.05, R * 0.75, R * 0.1, R * 0.28, 0); g.closePath();
+}
+function drawScene(dt) {
+  const [w, h] = fit(scene, g), n = S.bells.length;
+  if (!w || !h) return;
+  P.draw(g, w, h, calm.matches ? 0 : performance.now() / 1000);
+  if (fx.flash > 0 && !calm.matches) { g.fillStyle = `rgba(${P.lit},${Math.min(0.1, fx.flash * 0.08)})`; g.beginPath(); g.arc(w / 2, h * 0.66, Math.min(w, h) * 0.24 * (1.25 + (1 - Math.min(1, fx.flash)) * 0.9), 0, 7); g.fill(); }
+  // the tower opening
+  const pw = Math.max(12, w * 0.035), top = document.querySelector('header').offsetHeight + 16;
+  g.fillStyle = P.frame[0]; g.fillRect(0, top - 16, w, 16);
+  g.fillStyle = P.frame[1]; g.fillRect(0, top - 5, w, 5); g.fillRect(0, top, pw, h); g.fillRect(w - pw, top, pw, h);
+  g.fillStyle = P.frame[2]; g.fillRect(0, top - 16, w, 3); g.fillRect(pw - 3, top, 3, h);
+  g.fillStyle = P.frame[1]; g.fillRect(0, h - 12, w, 12);
+
+  S.basses.forEach((b, i) => {
+    const y = h - 26 - i * Math.min(15, h * 0.045), W = w - pw * 2, ring = Math.exp(-S.phase * C.cycle(S) * 0.7);
+    const a = calm.matches ? 2 : (1 + 6 * ring) * Math.cos(performance.now() / 1000 * (16 + i * 3));
+    g.strokeStyle = P.link; g.globalAlpha = 0.4 + 0.6 * ring; g.lineWidth = 3 - i * 0.4; g.beginPath();
+    for (let x = 0; x <= W; x += 5) g.lineTo(pw + x, y + Math.sin(x / W * Math.PI * b.n) * a);
+    g.stroke(); g.globalAlpha = 1;
+  });
+
+  const inner = w - pw * 2, slot = inner / n, K = Math.max(4, C.reach(S)), pos = [];
+  S.bells.forEach((b, i) => {
+    const q = Math.log(b.k) / Math.log(K), R = Math.max(9, Math.min(slot * 0.3, h * 0.15, 62) * (1 - 0.45 * q));
+    const rope = (h - top - 26 - R * 1.9) * (0.88 - 0.66 * q), x = pw + slot * (i + 0.5), glow = fx.glow[i] || 0;
+    const amp = Math.min(calm.matches ? 0.12 : 0.34, (slot * 0.5 - R * 0.9) / (rope + R * 1.5)); // stay clear of the neighbours
+    const want = Math.sin(Math.PI * b.k * (S.phase + turn % 2)) * amp;
+    swingNow[i] = swingNow[i] === undefined ? want : swingNow[i] + (want - swingNow[i]) * Math.min(1, dt * 40);
+    fx.glow[i] = Math.max(0, glow - dt * 3);
+    g.save(); g.translate(x, top); g.rotate(swingNow[i]);
+    g.strokeStyle = P.rope; g.lineWidth = 3; g.beginPath(); g.moveTo(0, 0); g.lineTo(0, rope); g.stroke();
+    g.translate(0, rope);
+    g.fillStyle = P.rope; g.beginPath(); g.arc(0, R * 1.62, R * 0.2, 0, 7); g.fill();
+    bellShape(R); g.fillStyle = P.bell[0]; g.fill(); g.save(); g.clip();
+    g.fillStyle = P.bell[1]; g.beginPath(); g.ellipse(R * 0.75, R * 0.8, R * 0.62, R * 1.6, 0.1, 0, 7); g.fill();
+    g.fillStyle = P.bell[2]; g.beginPath(); g.ellipse(-R * 0.42, R * 0.7, R * 0.09, R * 0.6, 0.12, 0, 7); g.fill();
+    g.fillStyle = P.bell[3]; g.fillRect(-R, R * 1.18, R * 2, R * 0.09);
+    if (glow > 0) { g.fillStyle = `rgba(${P.lit},${Math.min(0.6, glow * 0.45)})`; g.fillRect(-R, 0, R * 2, R * 2); }
+    g.restore();
+    g.fillStyle = glow > 0.6 ? P.numLit : P.num; g.font = `700 ${Math.max(13, R * 0.62)}px Alegreya, Georgia, serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(b.k, 0, R * 0.78);
+    g.restore();
+    pos[i] = [x - Math.sin(swingNow[i]) * (rope + R), top + Math.cos(swingNow[i]) * (rope + R), R];
+  });
+  for (const e of fx.ring) {
+    e.age += dt * 1.6; const live = e.who.filter(i => pos[i]);
+    g.globalAlpha = Math.max(0, 1 - e.age);
+    if (live.length > 1) { g.strokeStyle = P.link; g.lineWidth = 3; g.beginPath(); live.forEach((i, n) => n ? g.lineTo(pos[i][0], pos[i][1]) : g.moveTo(pos[i][0], pos[i][1])); g.stroke(); }
+    g.strokeStyle = P.ring; g.lineWidth = 2;
+    if (!calm.matches) for (const i of live) { g.beginPath(); g.arc(pos[i][0], pos[i][1], pos[i][2] * (1.2 + e.age * 1.4), 0, 7); g.stroke(); }
+    g.globalAlpha = 1;
+  }
+  g.textAlign = 'center';
+  for (const e of fx.text) {
+    e.age += dt; if (!pos[e.i]) continue;
+    g.globalAlpha = Math.max(0, 1 - e.age / 1.1); g.fillStyle = e.hot ? P.hot : P.gain; g.font = `700 ${e.hot ? 24 : 18}px "Alegreya Sans", sans-serif`;
+    g.fillText(e.s, Math.min(w - 40, Math.max(40, pos[e.i][0])), pos[e.i][1] + (e.hot ? 34 : -34) - e.age * 26); g.globalAlpha = 1;
+  }
+  if (fx.miss > 0) { g.strokeStyle = `rgba(${P.miss},${fx.miss * 0.5})`; g.lineWidth = 8; g.strokeRect(4, 4, w - 8, h - 8); fx.miss = Math.max(0, fx.miss - dt * 4); }
+  fx.flash = Math.max(0, fx.flash - dt * 1.4);
+  fx.ring = fx.ring.filter(e => e.age < 1).slice(-40); fx.text = fx.text.filter(e => e.age < 1.1).slice(-10);
+}
+function drawRoll() {
+  const [w, h] = fit(roll, r), n = S.bells.length, left = 30, right = 10, W = w - left - right, need = n > 1 ? 2 : 1;
+  if (W < 10) return;
+  r.clearRect(0, 0, w, h);
+  // the timing band: a press counts while a chord is inside it
+  const half = C.hitWindow(S) / C.cycle(S), ready = list.some(e => e.who.length >= need && [-1, 0, 1].some(l => Math.abs(e.at + l - S.phase) <= half));
+  r.save(); r.beginPath(); r.rect(left, 0, W, h); r.clip();
+  for (const l of [-1, 0, 1]) {
+    const x = left + (S.phase + l - half) * W;
+    r.fillStyle = `rgba(${P.band},${ready ? 0.3 : 0.13})`; r.fillRect(x, 0, half * 2 * W, h);
+    r.fillStyle = `rgba(${P.band},.6)`; r.fillRect(x, 0, 1.5, h); r.fillRect(x + half * 2 * W - 1.5, 0, 1.5, h);
+  }
+  r.restore();
+  const rowH = h / n, y = i => rowH * (i + 0.5), X = f => left + f * W;
+  r.font = '700 14px "Alegreya Sans", sans-serif'; r.textBaseline = 'middle'; r.textAlign = 'right';
+  S.bells.forEach((b, i) => { r.fillStyle = C.bassMult(S, b.k) > 1 ? P.head : P.label; r.fillText(b.k, left - 12, y(i)); r.fillStyle = P.line; r.fillRect(left, y(i) - 0.5, W, 1); });
+  const draw = (e, at) => {
+    const chord = e.who.length >= need, near = at <= S.phase && S.phase - at < 0.035;
+    if (chord && n > 1) { r.fillStyle = P.chord; r.globalAlpha = near ? 1 : Math.min(0.9, 0.25 + 0.65 * (e.who.length / n)); r.fillRect(X(at) - 1.5, y(e.who[0]), 3, y(e.who[e.who.length - 1]) - y(e.who[0])); r.globalAlpha = 1; }
+    for (const i of e.who) { r.fillStyle = near ? P.now : chord ? P.dot : P.solo; r.beginPath(); r.arc(X(at), y(i), Math.min(chord ? 5.5 : 4, rowH * 0.42) + (near ? 2 : 0), 0, 7); r.fill(); }
+  };
+  for (const e of list) { draw(e, e.at); if (e.at === 0) draw(e, 1); }
+  r.fillStyle = P.head; r.fillRect(X(S.phase) - 1, 0, 2, h);
+}
+
+// --- main loop
+let last = performance.now(), slow = 0, autoT = 0;
+function advance() {
+  const now = performance.now(), dt = Math.max(0, (now - last) / 1000); last = now;
+  // a computer that slept for a while is treated like being away
+  if (dt > 60) { C.earn(S, C.offline({ ...S }, dt).gain); S.swing = 0; } else step(dt);
+  autoT += dt; slow += dt;
+  if (autoT > 0.5) { autoT = 0; const m = S.melts; if (C.automate(S)) rebuild(); if (S.melts !== m) { hits.clear(); swingNow.length = 0; paint(); } }
+  if (slow > 0.12) { slow = 0; tick(); }
+  return Math.min(dt, 0.1);
+}
+function frame() { const dt = advance(); drawScene(dt); drawRoll(); requestAnimationFrame(frame); }
+
+rebuild();
+if (S.time) {
+  const gone = (Date.now() - S.time) / 1000;
+  if (gone > 60) { S.swing = 0; rebuild(); const o = C.offline(S, gone); toast(T.away(span(gone), fmt(o.gain))); }
+}
+paint(); requestAnimationFrame(frame);
+setInterval(() => { if (document.hidden) advance(); }, 1000);
+setInterval(save, 10000); setInterval(cloudSave, 60000);
+addEventListener('pagehide', save);
+document.addEventListener('visibilitychange', () => { if (document.hidden) { save(); cloudSave(); } });
+Galaxy.start();
+}

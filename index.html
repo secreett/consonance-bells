@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Consonance bells</title>
+<meta name="claude:search" content="An incremental idle game about a belfry. The player hangs bells, sets how many times each one rings per cycle, and lines the strikes up into chords that multiply each other. Quiet near-black night scene with swinging pewter bells and other backgrounds such as retrowave, a music-roll timeline, upgrades, interval collection, a foundry prestige and a bass prestige. Also: idle game, clicker, polyrhythm, incremental.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya:wght@700&family=Alegreya+Sans:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="style.css?v=5">
+</head>
+<body>
+<main>
+  <section id="tower">
+    <header>
+      <div><h1 id="tone">0</h1><p id="rate"></p></div>
+      <p id="swing"></p>
+    </header>
+    <canvas id="scene" tabindex="0" role="button"></canvas>
+    <div id="rollbox"><canvas id="roll" role="img"></canvas></div>
+    <p id="hint"></p>
+  </section>
+  <section id="side">
+    <nav id="tabs" role="tablist"></nav>
+    <div id="notice" hidden></div>
+    <div id="panel" role="tabpanel"></div>
+  </section>
+</main>
+<div id="toasts" aria-live="polite"></div>
+<script src="core.js?v=5"></script>
+<script src="scenes.js?v=5"></script>
+<script src="text.js?v=5"></script>
+<script src="galaxy.js?v=5"></script>
+<script src="game.js?v=5"></script>
+</body>
+</html>
