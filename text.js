@@ -14,7 +14,7 @@ window.TEXT = {
   bell: n => `Bell ${n}`, beats: 'Beats per cycle', worth: x => `Strike worth <b>${x}</b>`, level: n => `Level ${n}`, up: n => `+${n} level${n > 1 ? 's' : ''}`,
   hang: 'Hang a bell', hangSub: 'Each new bell is four times heavier than the last.', full: 'The belfry is full: eight bells.', noBeat: 'Every beat is taken. Raise the highest beat in the Workshop.',
   beatInput: n => `Beats per cycle of bell ${n}, type a number`,
-  presets: 'Beat presets', presetEmpty: 'Empty', presetSave: 'Save', presetOver: 'Replace?', presetLoad: n => `Load preset ${n}`, presetStore: n => `Save current beats to preset ${n}`, presetPart: 'Some beats did not fit your limit, so those bells use other beats.',
+  presets: 'Presets: beats and effects', presetEmpty: 'Empty', presetSave: 'Save', presetOver: 'Replace?', presetLoad: n => `Load preset ${n}`, presetStore: n => `Save current beats and effects to preset ${n}`, presetEffects: n => `${n} effect${n === 1 ? '' : 's'}`, presetPart: 'Some beats did not fit your limit, so those bells use other beats.',
   amount: 'Buy', max: 'Max', less: 'Fewer beats', more: 'More beats', best: k => `Highest beat ${k}`,
   shop: {
     reach: ['Lighter clappers', s => `Bells can ring up to <b>${s.now}</b> times per cycle.`],
@@ -93,7 +93,7 @@ window.TEXT = {
   alloy: n => `Finer alloy ${n}`, alloySub: 'Doubles all income. Can be bought again and again.', on: 'On', off: 'Off', bought: 'Bought', bronzeUnit: 'bronze',
   great: 'The Great Bell', greatSub: 'The last bell of the belfry. When it rings, something deeper answers: it opens the Bass.', cast: 'Cast it', wonAt: t => `The Great Bell rang after ${t}. The Bass is open, and this bell is yours for good.`,
   bassOpen: 'The Great Bell rings. The Bass tab is open.',
-  drop: 'Drop into the bass', dropSub: 'A drop resets everything above the bass: tone, bells, workshop, intervals, bronze and the whole Foundry. The Great Bell, basses, hum and beat presets stay. Every hum ever gathered adds 25% to income, even after you spend it.',
+  drop: 'Drop into the bass', dropSub: 'A drop resets everything above the bass: tone, bells, workshop, intervals, bronze and the whole Foundry. The Great Bell, basses, hum and presets stay. Every hum ever gathered adds 25% to income, even after you spend it.',
   humNow: 'Hum to spend', humAll: 'Hum gathered in total', humDrops: 'Drops', humBonus: 'Income from hum',
   dropFor: n => `Drop for ${n} hum`, dropNo: x => `Ring ${x} tone since the last drop`, dropAt: (x, y) => `Next hum at ${x} tone, ${y} rung so far`, dropSure: 'Press again to drop',
   basses: 'Basses', bassesSub: 'A bass is a low note and the bells are its overtones. It lifts every bell whose beats divide by its number. Higher numbers lift more, but fewer bells fit. Several basses multiply.',

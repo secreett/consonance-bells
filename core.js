@@ -252,12 +252,18 @@
     return tune(c, i, k) ? steady(c) / steady(s) - 1 : null;
   }
 
-  // --- presets: the beats of every bell, in order
-  function storePreset(s, n) { s.presets[n] = s.bells.map(b => b.k); }
+  // --- presets: the beats of every bell in order, and the effects in use (null in presets from before effects)
+  function storePreset(s, n) { s.presets[n] = { beats: s.bells.map(b => b.k), effects: s.chosen.slice() }; }
+  // Does the belfry already look like this preset?
+  function matchesPreset(s, p) {
+    return p.beats.join() === s.bells.map(b => b.k).join() && (!p.effects || p.effects.slice().sort().join() === s.chosen.slice().sort().join());
+  }
   // Beats that do not fit (over the limit, or taken) leave that bell on a free beat. Returns true if all fitted.
   function loadPreset(s, n) {
-    const p = s.presets[n];
-    if (!p) return false;
+    if (!s.presets[n]) return false;
+    const p = s.presets[n].beats, effects = s.presets[n].effects;
+    // Intervals lost in a drop leave their places to the effects in use now.
+    if (effects) s.chosen = [...new Set(effects.filter(id => s.found[id]).concat(s.chosen))].slice(0, CHOICES);
     const count = {}, take = k => k >= 1 && k <= reach(s) && (count[k] || 0) < room(s) && (count[k] = (count[k] || 0) + 1, true);
     const got = s.bells.map((b, i) => (take(p[i]) ? p[i] : 0));
     let all = true;
@@ -416,7 +422,11 @@
     s.bestMelt = raw.bestMelt === undefined ? (s.melts ? Math.ceil(s.bronzeEver / s.melts) : 0) : int(raw.bestMelt, 0, 1e15, 0);
     if (Array.isArray(raw.presets)) s.presets = s.presets.map((_, n) => {
       const p = raw.presets[n];
-      return Array.isArray(p) && p.length ? p.slice(0, MAX_BELLS).map(k => int(k, 1, 99, 1)) : null;
+      const beats = Array.isArray(p) ? p : p && p.beats;
+      if (!Array.isArray(beats) || !beats.length) return null;
+      const effects = p.effects;
+      return { beats: beats.slice(0, MAX_BELLS).map(k => int(k, 1, 99, 1)),
+        effects: Array.isArray(effects) ? INTERVALS.filter(i => effects.includes(i.id)).slice(0, CHOICES).map(i => i.id) : null };
     });
     s.swing = num(raw.swing, 0, swingCap(s), 0);
     s.bells = [];
@@ -433,7 +443,7 @@
   }
 
   const api = {
-    MAX_BELLS, GREAT_BELL_COST, INTERVALS, INTERVAL_MULT, MILESTONES, reached, hitWindow, hitMult, storePreset, loadPreset,
+    MAX_BELLS, GREAT_BELL_COST, INTERVALS, INTERVAL_MULT, MILESTONES, reached, hitWindow, hitMult, storePreset, loadPreset, matchesPreset,
     DROP_FROM, DROP_GOALS, dropped, bassPower, bassMult, dropGain, nextHumAt, drop, bassReach, bassCost, canString, buyBass,
     bassLevelCost, buyBassLevel, tuneBass, bassPreview, SHOP, PERKS, fresh, clean, reach, cycle, harmony,
     swingCap, swingMult, foundCount, globalMult, bellValue, events, perCycle, perSecond, earn,

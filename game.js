@@ -183,10 +183,11 @@ function songsView() {
     }).join('') + (rest ? `<p>${T.songsLocked(rest)}</p>` : '');
 }
 
+const presetText = p => p.beats.join(', ') + (p.effects && p.effects.length ? '. ' + p.effects.map(id => T.intervals[id]).join(', ') : '');
 const views = {
   bells: () => `<div class="set"><span>${T.amount}</span>${[1, 10, 'max'].map(a => `<button class="plain" data-act="amount" data-id="${a}" aria-pressed="${pref.amount === a}">${a === 'max' ? T.max : '×' + a}</button>`).join('')}<span id="best"></span></div>
     ${C.foundCount(S) ? `<p class="sounds">${(on => on.length ? T.sounds(on.map(i => T.intervals[i.id]).join(', ')) : T.soundsNone)(C.active(S))}</p>` : ''}
-    <div class="slots" role="group" aria-label="${T.presets}"><h3>${T.presets}</h3>${S.presets.map((p, n) => `<div><button class="load" data-act="load" data-id="${n}" id="load-${n}" aria-label="${T.presetLoad(n + 1)}${p ? ': ' + p.join(', ') : ''}" ${p ? '' : 'disabled'}><b>${n + 1}</b><span>${p ? p.join(' ') : T.presetEmpty}</span></button><button class="keep" data-act="keep" data-id="${n}" id="keep-${n}" aria-label="${T.presetStore(n + 1)}"></button></div>`).join('')}</div>` +
+    <div class="slots" role="group" aria-label="${T.presets}"><h3>${T.presets}</h3>${S.presets.map((p, n) => `<div><button class="load" data-act="load" data-id="${n}" id="load-${n}" aria-label="${T.presetLoad(n + 1)}${p ? ': ' + presetText(p) : ''}" ${p ? `title="${presetText(p)}"` : 'disabled'}><b>${n + 1}</b><span>${p ? p.beats.join(' ') : T.presetEmpty}</span>${p && p.effects ? `<small>${T.presetEffects(p.effects.length)}</small>` : ''}</button><button class="keep" data-act="keep" data-id="${n}" id="keep-${n}" aria-label="${T.presetStore(n + 1)}"></button></div>`).join('')}</div>` +
     S.bells.map((b, i) => `<div class="row bell">${stepper('', i, b.k, T.beats + ', ' + T.bell(i + 1), T.beatInput(i + 1), T.less, T.more)}
       <div><h3>${T.bell(i + 1)}</h3><p id="lvl-${i}"></p><p id="worth-${i}"></p></div>${buyBtn('level', i)}</div>`).join('') +
     (S.bells.length < C.MAX_BELLS ? `<div class="row"><div><h3>${T.hang}</h3><p id="hangsub"></p></div>${buyBtn('hang', 0)}</div>` : `<p>${T.full}</p>`),
@@ -304,7 +305,7 @@ const acts = {
   great() { if (C.buyGreatBell(S)) { fx.flash = 3; [1, 2, 3, 4, 5, 6].forEach(chime); [2, 4].forEach(drone); toast(T.bassOpen); save(); } },
   melt() { if (!C.meltGain(S) || (pref.askMelt && !arm('melt'))) return; const old = S.bestMelt, g = C.melt(S); hits.clear(); swingNow.length = 0; seen.foundry = 0; toast(T.melted(fmt(g))); C.MILESTONES.filter(m => m.need > old && m.need <= S.bestMelt).forEach(m => toast(T.newGoal(T.goals[m.id]))); save(); },
   load(id) { if (!C.loadPreset(S, +id)) toast(T.presetPart); },
-  keep(id) { const p = S.presets[id]; if (p && p.join() !== S.bells.map(b => b.k).join() && !arm('keep' + id)) return; C.storePreset(S, +id); save(); },
+  keep(id) { const p = S.presets[id]; if (p && !C.matchesPreset(S, p) && !arm('keep' + id)) return; C.storePreset(S, +id); save(); },
   scene(id) { pref.scene = id; P = SCENES[id]; document.documentElement.dataset.scene = id; savePref(); },
   askmelt() { pref.askMelt = !pref.askMelt; savePref(); },
   file() {

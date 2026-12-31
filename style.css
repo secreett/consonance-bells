@@ -63,7 +63,7 @@ li.got{color:var(--text)}li.got b{color:var(--brass)}
 .slots div{display:grid;grid-template-rows:1fr auto;border-radius:8px;overflow:hidden;background:var(--mid)}
 .slots button{border:0;background:none;padding:4px;line-height:1.15}
 .load{min-height:66px;display:grid;align-content:center;font-size:14px}
-.load span{word-spacing:4px}.load b{font:700 20px/1 Alegreya,serif;color:var(--brass);font-variant-numeric:lining-nums}
+.load span{word-spacing:4px}.load small{font-size:13px;color:var(--soft)}.load b{font:700 20px/1 Alegreya,serif;color:var(--brass);font-variant-numeric:lining-nums}
 .load:disabled{color:var(--soft)}.load:disabled b{color:var(--soft)}.load:not(:disabled):hover{background:var(--fill)}
 .keep{min-height:40px;background:var(--deeper)!important;font-size:14px;font-weight:700}
 .scenes{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
